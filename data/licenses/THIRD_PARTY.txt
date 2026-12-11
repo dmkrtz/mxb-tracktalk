@@ -1,6 +1,7 @@
 MXB TrackTalk - third-party files in this folder
 
 fonts\Inter-Regular.fnt, fonts\Inter-SemiBold.fnt - Inter by Rasmus Andersson (https://rsms.me/inter), SIL Open Font License 1.1 (below).
+  Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter).
   Rasterized to PiBoSo .fnt by MXBMRP3 (MIT).
 textures\mic.tga, speaker.tga, circle.tga, helmet.tga, noconn.tga - Font Awesome Free by Fonticons, Inc.
   (https://fontawesome.com), CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/); copies of MXBMRP3's icons
@@ -9,15 +10,11 @@ textures\corner.tga, keycap.tga, ring.tga, mic-off.tga - made for MXB TrackTalk 
 WebView2Loader.dll (in the folder above) - Microsoft WebView2 SDK, BSD 3-Clause (WebView2-LICENSE.txt, WebView2-NOTICE.txt).
   The Microsoft Edge WebView2 Runtime itself comes with Windows / Edge and is not shipped.
 tracktalk_core.dll, mxb_tracktalk.dlo - built with MinGW-w64 g++: libgcc / libstdc++ (GPL 3 with the GCC Runtime Library
-  Exception) and winpthreads (MIT) are linked in.
+  Exception, gcc-COPYING.RUNTIME.txt) and winpthreads (MIT and BSD notices, winpthreads-COPYING.txt) are linked in.
 
 ## SIL Open Font License, Version 1.1
 
-Applies to: Font Awesome (font builds), IBM Plex Sans, IBM Plex Mono, Roboto
-Mono, Fuzzy Bubbles, Tiny5, DSEG, Doto, Chakra Petch, Quantico, Tomorrow,
-Audiowide, Caveat Brush, Reenie Beanie, Gloria Hallelujah, Geist, Geist Mono,
-Inter, Manrope, Open Sans, Outfit, Sora, Space Grotesk, VT323, Press Start 2P,
-Silkscreen. Each font's own copyright notice is in its entry above.
+Applies to: Inter (fonts\Inter-*.fnt). Its copyright notice is in its entry above.
 
 ```
 -----------------------------------------------------------

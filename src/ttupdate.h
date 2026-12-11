@@ -112,7 +112,12 @@ static void CheckOnce() {
     const bool preview = IniInt("update_channel", 0) == 1;
     const std::wstring name = preview ? L"tracktalk-update-preview.json" : L"tracktalk-update.json";
     std::vector<unsigned char> jb, sb; std::string err;
-    if (!Get(kBase + name, jb, 65536, err) || !Get(kBase + name + L".sig", sb, 4096, err)) { if (!s_quit) Log("update: no answer (%s)", err.c_str()); return; }
+    if (!Get(kBase + name, jb, 65536, err) || !Get(kBase + name + L".sig", sb, 4096, err)) {
+        if (s_quit) return;
+        if (err.find("404") != std::string::npos) Log("update: no %s release of TrackTalk yet - nothing to install", preview ? "Preview" : "Stable");
+        else Log("update: no answer (%s)", err.c_str());
+        return;
+    }
     const std::string json(jb.begin(), jb.end()), sig(sb.begin(), sb.end());
     if (!upd::VerifySignature(json.data(), json.size(), sig.c_str())) { Log("update: signature invalid - ignored"); return; }
     const std::string v = upd::JsonStr(json, "version"), file = upd::JsonStr(json, "file"), sha = upd::JsonStr(json, "sha256"), coreSha = upd::JsonStr(json, "core_sha256");

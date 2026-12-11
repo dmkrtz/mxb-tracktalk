@@ -7,7 +7,9 @@
 //     without MXB-UI"): with MXB-UI and its Online Services on, the token comes from there (the core exports MXBUI_VoiceInfo,
 //     nothing is sent twice); else TrackTalk asks servers.mxb-mods.com itself (POST /api/voice/join) with what the game gives
 //     every plugin: server name, track, rider name, GUID (EventInit) and the own race number (RaceAddEntry + positions).
-//     No network hook - the API finds the server's address by its name in its server list.
+//     The API finds the server's address by its name in its server list; to tell servers of the same name apart (and LAN
+//     servers) srvaddr.h watches where the game sends its UDP packets: the sendto entry of the game's import table points to a
+//     function that only counts destinations and passes every packet on unchanged (put back at the end).
 //   - Sound: a hidden WebView2 (own browser data folder) runs voice.html: microphone, WebRTC directly between the players
 //     (end-to-end encrypted), 3D sound with Web Audio. The signalling service only introduces the players to each other.
 //   - Settings: Documents\PiBoSo\MX Bikes\tracktalk\settings.ini (written with all keys on the first start, read again
@@ -29,7 +31,7 @@
 #include "WebView2.h"
 #include "mxbui_plugin_api.h"
 
-#define PV_VERSION "1.0.12"
+#define PV_VERSION "1.0.13"
 #define PV_VERSION_W L"1.0.0"
 
 // ---------------------------------------------------------------- paths, log
@@ -98,8 +100,11 @@ static void WriteDefaults() {
           "; mute_key / mute_mods: mutes / unmutes your microphone at once (77 = M, mods 1 = Ctrl, 2 = Shift, 4 = Alt: Ctrl+M);\n"
           ";   mute_pad: a controller button instead (see ptt_pad); mic_muted: 1 = muted now.\n"
           "; filter: noise filter 0 off, 1 normal, 2 strong (also only the voice band); echo / agc: echo cancellation / automatic gain 1 on, 0 off.\n"
+          "; talk_unfocused: 1 = your microphone may also send while another program is in front (0: only with the game in front).\n"
           "; without MXB-UI TrackTalk updates itself: auto_update 1 on / 0 off, update_channel 0 Stable / 1 Preview.\n[voice]\n", f);
     Cfg d; fprintf(f, "enabled=%d\nvolume=%d\nmic=%d\nrange=%d\nmode=%d\nptt_key=%d\nmute_all=%d\nvad=%d\ncard=%d\ncard_key=%d\nlist=%d\nlist_corner=%d\nlist_size=%d\n", d.enabled, d.volume, d.mic, d.range, d.mode, d.ptt, d.muteAll, d.vad, d.overlay, d.overlayKey, d.list, d.listCorner, d.listSize);
+    fprintf(f, "ptt_pad=%d\nmic_device=\nmute_key=%d\nmute_mods=%d\nmute_pad=%d\nmic_muted=%d\nfilter=%d\necho=%d\nagc=%d\ntalk_unfocused=%d\nauto_update=1\nupdate_channel=0\n",
+            d.pttPad, d.muteKey, d.muteMods, d.mutePad, d.micMuted, d.filter, d.echo, d.agc, d.bgTalk);
     fclose(f);
 }
 static std::string InstallId() {   // random, only for the API's rate limit - nothing about the PC

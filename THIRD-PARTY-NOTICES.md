@@ -16,4 +16,4 @@ MX Bikes is a game by **PiBoSo**; MXB TrackTalk is an independent plugin, not af
 | MinGW-w64 runtime (libgcc, libstdc++, winpthreads), linked into the plugin files | `tracktalk_core.dll`, `mxb_tracktalk.dlo` | the GCC project, the MinGW-w64 project | GPL 3 with the GCC Runtime Library Exception; MIT (winpthreads) |
 
 The full licence texts: `data/licenses/` - `THIRD_PARTY.txt`, `MXBMRP3-LICENSE.txt` (MIT), `WebView2-LICENSE.txt` and
-`WebView2-NOTICE.txt` (shipped in `mxb_tracktalk_data\licenses\`).
+`WebView2-NOTICE.txt`, `gcc-COPYING.RUNTIME.txt`, `winpthreads-COPYING.txt` (shipped in `mxb_tracktalk_data\licenses\`).

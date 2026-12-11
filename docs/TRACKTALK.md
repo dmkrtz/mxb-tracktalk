@@ -25,6 +25,12 @@ while they are connected: race number, name and Steam ID (shown to its operator,
 version, microphone mode and settings, how many links work, their round trip and loss. Nothing is stored on disk; it never
 hears any voice.
 
+To know which server you are on (servers can share a name; LAN servers are in no list), TrackTalk watches where the
+game sends its UDP packets: it points the `sendto` entry of `mxbikes.exe`'s import table to a function that only notes
+the destination address and passes every packet on unchanged (`src/srvaddr.h`; the entry is found by its name, the game
+is left alone if it is not there, and the original is put back when the game closes). Nothing the game sends is changed
+or read beyond the address.
+
 ### Voice: peer to peer, encrypted
 
 Voice goes **directly between the riders** (WebRTC, Opus, end-to-end encrypted with DTLS-SRTP). There is no voice server
