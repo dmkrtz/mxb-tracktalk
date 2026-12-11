@@ -38,8 +38,8 @@ Design decisions and why:
 - **A WebView2 sound engine.** WebRTC, Opus, echo cancellation, noise suppression and HRTF audio come from the browser
   engine that MXB-UI already ships – no native media stack in the plugin.
 - **Loader + core.** The game loads plugins only at its start; the split lets the voice chat update without a restart.
-- **Rooms by server, signed.** A room is the game server the rider is on; the token comes from MXB-UI's Online Services
-  or, without MXB-UI, from the server-list API. The signalling service accepts only valid tokens.
+- **Rooms by server, signed.** A room is the game server the rider is on; TrackTalk asks the server-list API
+  for its token itself - with or without MXB-UI. The signalling service accepts only valid tokens.
 - **The server's address from the game's own packets.** `src/srvaddr.h` points the `sendto` entry of the game's import
   table to a function that only notes where packets go and passes each one on unchanged (found by name, left alone if
   missing, put back at the end) - servers of the same name and LAN servers get the right room.
@@ -49,7 +49,7 @@ Design decisions and why:
 | Service | Purpose |
 |---|---|
 | `wss://voice.mxb-mods.com/ws` | Signalling (introduces the riders of a room). Setting `server=`. |
-| `https://servers.mxb-mods.com/api/voice/join` | Room token without MXB-UI (server name, track, rider, GUID → room). Setting `api=`. |
+| `https://servers.mxb-mods.com/api/voice/join` | The room token (server name, track, rider, GUID → room) - always TrackTalk's own request. Setting `api=`. |
 | `stun.cloudflare.com` | STUN, to find the public address for the direct connection. |
 
 Privacy: local network addresses are removed from everything exchanged; only the public address the connection needs is
