@@ -97,7 +97,8 @@ static std::string Current(bool inEvent) {
         if (PublicIp(s_dest[i].ip, s_dest[i].port)) { if (d > best) { best = d; bi = i; } }
         else if (s_dest[i].port != 53 && s_dest[i].port != 54200 && d > bestLan) bestLan = d;
     }
-    if (bi < 0 && bestLan >= 5 && !s_lan) { s_lan = true; Log("server address: a server in the own network - the room by the server name"); }
+    // (a server in the own network: 2 packets in 5 s are enough - in the pits the game sends only about one a second)
+    if (bi < 0 && bestLan >= 2 && !s_lan) { s_lan = true; Log("server address: a server in the own network - the room by the server name"); }
     if (bi >= 0 && best >= 5) {
         const unsigned char* b = (const unsigned char*)&s_dest[bi].ip; char t[32];
         snprintf(t, sizeof t, "%u.%u.%u.%u:%u", b[0], b[1], b[2], b[3], (unsigned)s_dest[bi].port);

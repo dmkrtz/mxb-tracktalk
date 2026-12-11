@@ -29,7 +29,7 @@
 #include "WebView2.h"
 #include "mxbui_plugin_api.h"
 
-#define PV_VERSION "1.0.8"
+#define PV_VERSION "1.0.9"
 #define PV_VERSION_W L"1.0.0"
 
 // ---------------------------------------------------------------- paths, log
@@ -428,13 +428,14 @@ static std::string RoomInfo(const Cfg& c) {
     std::string tok; long long exp;
     { std::lock_guard<std::mutex> g(g_tokMx); if (g_tokKey == key) { tok = g_tok; exp = g_tokExp; } else { tok.clear(); exp = 0; } }
     const long long left = exp - (long long)time(nullptr);
-    // (waits up to 30 s for the address - not for a server in the own network: no public address will come; MXB-UI then only 3 s)
+    // (waits up to 10 s for the address - then by the server name (the next try, 15 s later, takes the address if one came);
+    // not at all for a server in the own network: no public address will come; MXB-UI then only 3 s)
     const bool lan = srvaddr::Lan();
     // (MXB-UI's room first - but without MXB-UI, TrackTalk on its own: no waiting for it at all)
     static bool uiThere = false; static ULONGLONG uiChecked = 0;
     if (now - uiChecked > 5000) { uiChecked = now; uiThere = MxbuiExport("MXBUI_VoiceInfo") != nullptr; }
     const ULONGLONG grace = !uiThere ? 0 : lan ? 3000 : 10000;
-    if ((tok.empty() || left < 120) && now - noUiSince >= grace && (!addr.empty() || lan || now - noUiSince >= 30000) && now >= g_joinNext && !g_joinBusy) {
+    if ((tok.empty() || left < 120) && now - noUiSince >= grace && (!addr.empty() || lan || now - noUiSince >= 10000) && now >= g_joinNext && !g_joinBusy) {
         int z = 0;
         if (g_joinBusy.compare_exchange_strong(z, 1)) {
             g_joinNext = now + 15000;   // (the API takes 4 a minute)

@@ -17,6 +17,7 @@
   function status(t) { var n = Object.keys(peers).filter(function (k) { return peers[k].connected; }).length; if (t + n !== lastStatus) { lastStatus = t + n; post({ type: "status", text: t, peers: n }); } }
 
   var ICE = [{ urls: "stun:stun.cloudflare.com:3478" }];   // (default - the voice service sends its list in "welcome": STUN, and TURN once it has one)
+  var micLogged = "";
   var ctx = null, micStream = null, micSrc = null, micGain = null, micAnalyser = null, micDelay = null, micOut = null, micTrack = null, micError = "";
   var ws = null, wsUrl = "", wsToken = "", room = "", me = -1, peers = {}, joined = false, retryAt = 0, lastTick = null;
 
@@ -91,7 +92,7 @@
       Object.keys(peers).forEach(function (k) { var p = peers[k]; if (p.tx && p.micAdded === "swap") { p.micAdded = true; p.sendOn = true; p.tx.sender.replaceTrack(micTrack).catch(function () {}); } else addMic(p); });
       log("microphone on" + (micUsing ? " (" + micUsing + ")" : want ? " (Windows default - '" + want + "' not found)" : ""));
       if (Date.now() - devAt > 2000) { devAt = Date.now(); listDevices(); }
-    }).catch(function (e) { micError = "no microphone (" + (e && e.name || e) + ")"; log(micError); });
+    }).catch(function (e) { var m = "no microphone (" + (e && e.name || e) + ")"; if (m !== micLogged) log(m); micLogged = m; micError = m; });   // (logged once, not on every retry)
   }
   function addMic(p) {   // (one audio transceiver per peer; the microphone is put in without a new negotiation)
     if (!micTrack || !p.tx || p.micAdded) return;
