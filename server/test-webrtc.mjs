@@ -1,0 +1,66 @@
+// End-to-end test of voice.js without the game: signal.js (throw-away secret) + two headless Edge pages with a fake
+// microphone (a tone). Rider #280 at (0,0,0), rider #19 at 20 m east (in range) -> both connect, hear each other;
+// then #19 goes to 200 m (out of range 60 m) -> his gain goes to 0.  node test-webrtc.mjs
+import { spawn } from "node:child_process";
+import crypto from "node:crypto";
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+const here = path.dirname(fileURLToPath(import.meta.url)), web = path.join(here, "..", "web");
+const SECRET = crypto.randomBytes(32).toString("hex"), SIG = 19790, WEB = 19791, ROOM = "1.2.3.4:54210";
+const b64u = (b) => Buffer.from(b).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const token = (num) => { const j = { room: ROOM, guid: "FF01100001000000" + String(num).padStart(2, "0").slice(-2), num, exp: Math.floor(Date.now() / 1000) + 600 };
+  return b64u(JSON.stringify(j)) + "." + b64u(crypto.createHmac("sha256", SECRET).update(`${j.room}|${j.guid}|${j.num}|${j.exp}`).digest()); };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let fails = 0; const ok = (c, t) => { console.log((c ? "PASS " : "FAIL ") + t); if (!c) fails++; };
+
+const sig = spawn(process.execPath, [path.join(here, "signal.js"), "--port", String(SIG)], { env: { ...process.env, VOICE_TOKEN_SECRET: SECRET }, stdio: "ignore" });
+const test = `<!doctype html><meta charset=utf-8><script>window.__out=[];window.PV_TEST={postMessage:function(m){window.__out.push(m)}};</script><script src="voice.js"></script>`;
+const web_ = http.createServer((q, s) => {
+  const u = q.url.split("?")[0];
+  if (u === "/test.html") { s.writeHead(200, { "Content-Type": "text/html" }); return s.end(test); }
+  const f = path.join(web, path.basename(u)); if (!fs.existsSync(f)) { s.writeHead(404); return s.end(); }
+  s.writeHead(200, { "Content-Type": "text/javascript" }); s.end(fs.readFileSync(f));
+}).listen(WEB, "127.0.0.1");
+
+const edge = ["C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe", "C:/Program Files/Microsoft/Edge/Application/msedge.exe"].find((p) => fs.existsSync(p));
+const tmp = fs.mkdtempSync(path.join(process.env.TEMP, "pvtest-"));
+const br = spawn(edge, ["--headless=new", "--remote-debugging-port=19792", "--user-data-dir=" + tmp, "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
+  "--autoplay-policy=no-user-gesture-required", "--no-first-run", "about:blank"], { stdio: "ignore" });
+await sleep(2500);
+
+async function page() {
+  const t = await (await fetch("http://127.0.0.1:19792/json/new?http://127.0.0.1:" + WEB + "/test.html", { method: "PUT" })).json();
+  const ws = new WebSocket(t.webSocketDebuggerUrl); let id = 0; const pend = {};
+  await new Promise((r) => (ws.onopen = r));
+  ws.onmessage = (e) => { const m = JSON.parse(e.data); if (m.id && pend[m.id]) { pend[m.id](m); delete pend[m.id]; } };
+  const send = (method, params = {}) => new Promise((r) => { const i = ++id; pend[i] = r; ws.send(JSON.stringify({ id: i, method, params })); });
+  await send("Runtime.enable");
+  return { ev: async (e) => (await send("Runtime.evaluate", { expression: e, awaitPromise: true, returnByValue: true })).result.result.value, close: () => ws.close() };
+}
+const A = await page(), B = await page();
+await sleep(1500);
+const cfg = `{enabled:1,volume:100,mic:100,range:60,mode:2,muteAll:0,vad:50,server:"ws://127.0.0.1:${SIG}/ws"}`;
+const tick = (num, pos) => `PV.onTick({type:"tick",cfg:${cfg},ptt:false,inEvent:true,room:{token:"${token(num)}",exp:0},pos:${JSON.stringify(pos)}});1`;
+let bx = 20;
+const loop = setInterval(() => { A.ev(tick(280, [[280, 0, 0, 0, 0], [19, bx, 0, 0, 0]])); B.ev(tick(19, [[280, 0, 0, 0, 0], [19, bx, 0, 0, 0]])); }, 100);
+let st = null;
+for (let i = 0; i < 40; i++) {
+  await sleep(500);
+  st = { a: await A.ev(`JSON.stringify({s:__out.filter(m=>m.type==="status").slice(-1)[0],c:Object.values(PV.peers).map(p=>p.pc.connectionState)})`),
+         b: await B.ev(`JSON.stringify({s:__out.filter(m=>m.type==="status").slice(-1)[0],c:Object.values(PV.peers).map(p=>p.pc.connectionState)})`) };
+  if (st.a.includes('"connected"') && st.b.includes('"connected"')) break;
+}
+ok(st && st.a.includes('"connected"') && st.b.includes('"connected"'), "both riders connected by WebRTC: " + JSON.stringify(st));
+await sleep(2500);
+const level = `new Promise(r=>{const p=Object.values(PV.peers)[0];if(!p||!p.src){r(-1);return;}const a=p.src.context.createAnalyser();p.gain.connect(a);const b=new Float32Array(a.fftSize);setTimeout(()=>{a.getFloatTimeDomainData(b);let s=0;for(const x of b)s+=x*x;r(Math.sqrt(s/b.length));},400);})`;
+const lvIn = await A.ev(level);
+ok(lvIn > 0.001, "#280 hears #19 at 20 m (level " + Number(lvIn).toFixed(4) + ")");
+bx = 200; await sleep(1500);
+const lvOut = await A.ev(level);
+ok(lvOut < lvIn / 10, "#19 at 200 m (range 60 m) is not heard (level " + Number(lvOut).toFixed(5) + ")");
+const logs = await A.ev(`JSON.stringify(__out.filter(m=>m.type==="log").map(m=>m.text))`);
+console.log("page log A:", logs);
+clearInterval(loop); A.close(); B.close(); br.kill(); sig.kill(); web_.close();
+console.log(fails ? fails + " FAILED" : "all passed"); process.exit(fails ? 1 : 0);

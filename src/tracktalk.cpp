@@ -1,0 +1,715 @@
+// MXB TrackTalk (proximity voice; formerly "MXB-ProxChat") - the core: plugins\mxb_tracktalk_data\tracktalk_core.dll, run by the loader
+// plugins\mxb_tracktalk.dlo (voice/src/ttloader.cpp - MX Bikes plugin interface 9), which can replace it while the game runs
+// (hot-swappable). Its Shutdown must undo everything it started.
+// Talk to the riders near you on the same multiplayer server: the closer, the louder, from the direction they are in.
+//   - Positions: the game gives every plugin the positions of all riders (RaceTrackPosition) - nothing is sent for that.
+//   - Room: the server you ride on, as a signed room token. Runs on its own ("TrackTalk should also run
+//     without MXB-UI"): with MXB-UI and its Online Services on, the token comes from there (the core exports MXBUI_VoiceInfo,
+//     nothing is sent twice); else TrackTalk asks servers.mxb-mods.com itself (POST /api/voice/join) with what the game gives
+//     every plugin: server name, track, rider name, GUID (EventInit) and the own race number (RaceAddEntry + positions).
+//     No network hook - the API finds the server's address by its name in its server list.
+//   - Sound: a hidden WebView2 (own browser data folder) runs voice.html: microphone, WebRTC directly between the players
+//     (end-to-end encrypted), 3D sound with Web Audio. The signalling service only introduces the players to each other.
+//   - Settings: Documents\PiBoSo\MX Bikes\tracktalk\settings.ini (written with all keys on the first start, read again
+//     when it changes); with MXB-UI also in its settings window (F8, mxbui_plugin_api.h).
+#include <windows.h>
+#include <psapi.h>
+#include <shlobj.h>
+#include <string>
+#include <vector>
+#include <mutex>
+#include <atomic>
+#include <cstdio>
+#include <cstdarg>
+#include <algorithm>
+#include <map>
+#include <cmath>
+#include <ctime>
+#include <winhttp.h>
+#include "WebView2.h"
+#include "mxbui_plugin_api.h"
+
+#define PV_VERSION "1.0.0"
+#define PV_VERSION_W L"1.0.0"
+
+// ---------------------------------------------------------------- paths, log
+static HMODULE g_self = nullptr;
+static std::wstring g_loaderDir;   // the plugins folder, from the loader (TTCore_Init - this core runs as a private copy elsewhere)
+static std::string g_dataName = "mxb_tracktalk_data";   // the data folder's name (Startup: the old "tracktalk_data" until it is moved)
+static std::wstring g_pluginDir, g_dataFolder, g_webDir, g_localDir;   // plugins folder, plugins\mxb_tracktalk_data, its web folder, %LOCALAPPDATA%\MXBTrackTalk
+static std::string g_ini;                                               // <save path>\tracktalk\settings.ini
+static std::mutex g_logMx;
+static void Log(const char* fmt, ...) {
+    char b[1024]; va_list a; va_start(a, fmt); vsnprintf(b, sizeof b, fmt, a); va_end(a);
+    std::lock_guard<std::mutex> g(g_logMx);
+    FILE* f = _wfopen((g_localDir + L"tracktalk.log").c_str(), L"a");
+    if (!f) return;
+    SYSTEMTIME t; GetLocalTime(&t);
+    fprintf(f, "%02d:%02d:%02d.%03d %s\n", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, b);
+    fclose(f);
+}
+static std::wstring U2W(const std::string& s) { int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), nullptr, 0); std::wstring w(n, 0); if (n) MultiByteToWideChar(CP_UTF8, 0, s.c_str(), (int)s.size(), &w[0], n); return w; }
+static std::string W2U(const std::wstring& w) { int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), nullptr, 0, nullptr, nullptr); std::string s(n, 0); if (n) WideCharToMultiByte(CP_UTF8, 0, w.c_str(), (int)w.size(), &s[0], n, nullptr, nullptr); return s; }
+static std::string Esc(const std::string& s) { std::string o; for (char c : s) { if (c == '"' || c == '\\') o += '\\'; if ((unsigned char)c < 0x20) continue; o += c; } return o; }
+
+// ---------------------------------------------------------------- settings
+struct Cfg {
+    int enabled = 1, volume = 100, mic = 100, range = 50, mode = 0, ptt = 'P', muteAll = 0, vad = 50;   // (P and I: free in the game's default controls - V changes the view, F7 shows telemetry)
+    int pttPad = 0;                        // push to talk on a controller button instead (XInput button bit, 0 = none)
+    int overlay = 0, overlayKey = 'I';     // card: 0 auto, 1 always, 2 off (the key still opens it)
+    int list = 1, listCorner = 0, listSize = 100;   // voice list (who you hear, who speaks, your microphone): on, corner 0 top left / 1 top right / 2 bottom left / 3 bottom right, size %
+    std::string micDevice;                 // microphone by its name ("" = the Windows default) - names stay the same across restarts, ids may not
+    std::string server = "wss://voice.mxb-mods.com/ws";   // signalling service (later on mxb-mods.com)
+    std::string api = "servers.mxb-mods.com";              // the room token without MXB-UI (POST /api/voice/join, https)
+};
+static Cfg g_cfg; static std::mutex g_cfgMx; static std::atomic<int> g_cfgVer{1};
+static int IniInt(const char* k, int d) { return (int)GetPrivateProfileIntA("voice", k, d, g_ini.c_str()); }
+static void IniSet(const char* k, int v) { WritePrivateProfileStringA("voice", k, std::to_string(v).c_str(), g_ini.c_str()); }
+static void LoadCfg() {
+    std::lock_guard<std::mutex> g(g_cfgMx); Cfg d;
+    g_cfg.enabled = IniInt("enabled", d.enabled); g_cfg.volume = IniInt("volume", d.volume); g_cfg.mic = IniInt("mic", d.mic);
+    g_cfg.range = std::clamp(IniInt("range", d.range), 10, 100); g_cfg.mode = IniInt("mode", d.mode); g_cfg.ptt = IniInt("ptt_key", d.ptt); g_cfg.pttPad = IniInt("ptt_pad", 0);
+    g_cfg.muteAll = IniInt("mute_all", d.muteAll); g_cfg.vad = IniInt("vad", d.vad);
+    g_cfg.overlay = std::clamp(IniInt("card", d.overlay), 0, 2); g_cfg.overlayKey = IniInt("card_key", d.overlayKey);
+    g_cfg.list = IniInt("list", d.list) ? 1 : 0; g_cfg.listCorner = std::clamp(IniInt("list_corner", d.listCorner), 0, 3); g_cfg.listSize = std::clamp(IniInt("list_size", d.listSize), 50, 200);
+    char b[512] = {}; GetPrivateProfileStringA("voice", "server", d.server.c_str(), b, sizeof b, g_ini.c_str()); g_cfg.server = b;
+    GetPrivateProfileStringA("voice", "api", d.api.c_str(), b, sizeof b, g_ini.c_str()); g_cfg.api = b;
+    GetPrivateProfileStringA("voice", "mic_device", "", b, sizeof b, g_ini.c_str()); g_cfg.micDevice = b;
+}
+// first start: every key in the file, so that players without MXB-UI find and change them there
+static void WriteDefaults() {
+    if (GetFileAttributesA(g_ini.c_str()) != INVALID_FILE_ATTRIBUTES) return;
+    FILE* f = fopen(g_ini.c_str(), "w"); if (!f) return;
+    fputs("; MXB TrackTalk (proximity voice) - read again while the game runs. With MXB-UI: F8 > MXB TrackTalk.\n"
+          "; mode: 0 push to talk, 1 voice activation, 2 always on, 3 off (listen only). ptt_key: Windows key code (80 = P);\n"
+          ";   ptt_pad: a controller button instead (XInput: 4096 A, 8192 B, 16384 X, 32768 Y, 256 LB, 512 RB; 0 = the key).\n"
+          "; mic_device: the microphone's name as Windows shows it (empty = the Windows default).\n"
+          "; volume / mic: 0-200 %, range: 10-100 m, vad: 0-100 (higher = speak louder).\n"
+          "; card (the TrackTalk panel while riding): 0 auto (on changes / talking), 1 always, 2 off. card_key: opens / closes it (73 = I),\n"
+          ";   while it is open + and - change the range.\n"
+          "; list: the voice list (who you hear, who speaks, your microphone) 1 on / 0 off; list_corner: 0 top left, 1 top right,\n"
+          ";   2 bottom left, 3 bottom right; list_size: 50-200 %.\n[voice]\n", f);
+    Cfg d; fprintf(f, "enabled=%d\nvolume=%d\nmic=%d\nrange=%d\nmode=%d\nptt_key=%d\nmute_all=%d\nvad=%d\ncard=%d\ncard_key=%d\nlist=%d\nlist_corner=%d\nlist_size=%d\n", d.enabled, d.volume, d.mic, d.range, d.mode, d.ptt, d.muteAll, d.vad, d.overlay, d.overlayKey, d.list, d.listCorner, d.listSize);
+    fclose(f);
+}
+static std::string InstallId() {   // random, only for the API's rate limit - nothing about the PC
+    char b[64] = {}; GetPrivateProfileStringA("voice", "install_id", "", b, sizeof b, g_ini.c_str());
+    if (strlen(b) == 32) return b;
+    GUID g; CoCreateGuid(&g); snprintf(b, sizeof b, "%08lx%04x%04x%02x%02x%02x%02x%02x%02x%02x%02x", g.Data1, g.Data2, g.Data3, g.Data4[0], g.Data4[1], g.Data4[2], g.Data4[3], g.Data4[4], g.Data4[5], g.Data4[6], g.Data4[7]);
+    WritePrivateProfileStringA("voice", "install_id", b, g_ini.c_str()); return b;
+}
+static std::mutex g_devMx; static std::vector<std::string> g_devices;   // microphones the sound engine reported (names)
+static const struct { int bit; const char* icon; const char* name; } kPad[] = { {0x1000, "a", "A"}, {0x2000, "b", "B"}, {0x4000, "x", "X"}, {0x8000, "y", "Y"},
+    {0x100, "lb", "LB"}, {0x200, "rb", "RB"}, {0x1, "up", "D-pad up"}, {0x2, "down", "D-pad down"}, {0x4, "left", "D-pad left"}, {0x8, "right", "D-pad right"},
+    {0x20, "view", "View"}, {0x10, "menu", "Menu"} };
+static const char* PadIcon(int bit) { for (auto& p : kPad) if (p.bit == bit) return p.icon; return ""; }
+static std::string KeyName(int vk) {
+    UINT sc = MapVirtualKeyA((UINT)vk, MAPVK_VK_TO_VSC); char n[64] = {};
+    LONG lp = (LONG)(sc << 16); if (vk >= VK_PRIOR && vk <= VK_HELP) lp |= 1 << 24;
+    if (vk && GetKeyNameTextA(lp, n, sizeof n) > 0) return n;
+    return vk ? "Key " + std::to_string(vk) : "-";
+}
+
+static std::string PttName(const Cfg& c) { if (c.pttPad) { for (auto& p : kPad) if (p.bit == c.pttPad) return std::string("Pad ") + p.name; return "Pad"; } return KeyName(c.ptt); }
+// XInput (push to talk on a controller): loaded at the first use; a slot without a pad is asked again only every 2 s
+typedef struct { WORD wButtons; BYTE bLT, bRT; SHORT lx, ly, rx, ry; } XPad;
+typedef struct { DWORD packet; XPad pad; } XState;
+typedef DWORD (WINAPI* FnXGet)(DWORD, XState*);
+static bool PadDown(int bit) {
+    static FnXGet get = nullptr; static bool tried = false; static ULONGLONG retry[4] = {};
+    if (!tried) { tried = true; HMODULE m = LoadLibraryW(L"xinput1_4.dll"); if (!m) m = LoadLibraryW(L"xinput9_1_0.dll"); if (m) get = (FnXGet)(void*)GetProcAddress(m, "XInputGetState"); }
+    if (!get || !bit) return false;
+    const ULONGLONG now = GetTickCount64();
+    for (DWORD i = 0; i < 4; i++) {
+        if (now < retry[i]) continue;
+        XState st = {}; if (get(i, &st) != 0) { retry[i] = now + 2000; continue; }
+        if (st.pad.wButtons & bit) return true;
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------- race data from the game (game thread)
+struct Pos { int num; float x, y, z, yaw; int crashed; };
+static std::mutex g_posMx; static std::vector<Pos> g_pos; static std::atomic<bool> g_inEvent{false};
+// what the game tells every plugin about the event and the own rider (for the room without MXB-UI)
+struct Me { std::string guid, rider, server, track, trackId; };
+static std::mutex g_meMx; static Me g_me; static std::map<int, std::string> g_names;   // race number -> rider name
+static std::atomic<int> g_ownNum{-1};
+static float g_telX = 0, g_telZ = 0; static ULONGLONG g_telAt = 0;   // own position (RunTelemetry, game thread)
+static int g_cand = -1, g_candHits = 0;
+static std::string Utf8(const char* p, size_t max) {   // game texts: UTF-8, else Windows-1252
+    size_t n = 0; while (n < max && p[n]) n++; std::string s(p, n);
+    if (s.empty() || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), (int)s.size(), nullptr, 0) > 0) return s;
+    const int k = MultiByteToWideChar(1252, 0, s.data(), (int)s.size(), nullptr, 0); std::wstring w(k, 0); MultiByteToWideChar(1252, 0, s.data(), (int)s.size(), &w[0], k);
+    return W2U(w);
+}
+static bool g_testNoName = false;
+static void NumFromName() {   // the own entry by the rider name (when it is unique) - riders who have not left the pits yet
+    std::lock_guard<std::mutex> g(g_meMx); if (g_me.rider.empty() || g_testNoName) return;
+    int hit = -1, n = 0; for (auto& kv : g_names) if (!_stricmp(kv.second.c_str(), g_me.rider.c_str())) { hit = kv.first; n++; }
+    if (n == 1 && g_ownNum != hit) { g_ownNum = hit; Log("own race number %d (by name)", hit); }
+}
+
+// ---------------------------------------------------------------- MXB-UI: settings page and the room token
+// volume per rider: saved by rider NAME (race numbers change from server to server) in
+// <save path>\tracktalk\rider_volume.txt, one "<percent><TAB><name>" per line; 100 % is not stored. Guarded by g_cfgMx.
+static std::map<std::string, int> g_riderVol;
+static std::string RiderVolFile() { return g_ini.substr(0, g_ini.find_last_of("\\/") + 1) + "rider_volume.txt"; }
+static void LoadRiderVol() {
+    std::lock_guard<std::mutex> g(g_cfgMx); g_riderVol.clear();
+    FILE* f = fopen(RiderVolFile().c_str(), "rb"); if (!f) return;
+    char line[512];
+    while (fgets(line, sizeof line, f) && g_riderVol.size() < 500) {
+        char* tab = strchr(line, '\t'); if (!tab) continue;
+        std::string name = tab + 1; while (!name.empty() && (name.back() == '\n' || name.back() == '\r')) name.pop_back();
+        const int v = atoi(line); if (!name.empty() && v >= 0 && v <= 200 && v != 100) g_riderVol[name] = v;
+    }
+    fclose(f);
+}
+static void SaveRiderVol() {   // (g_cfgMx held)
+    FILE* f = fopen(RiderVolFile().c_str(), "wb"); if (!f) return;
+    fputs("# MXB TrackTalk: volume per rider in percent (100 = normal), <percent><TAB><rider name>\n", f);
+    for (auto& kv : g_riderVol) fprintf(f, "%d\t%s\n", kv.second, kv.first.c_str());
+    fclose(f);
+}
+// the riders in the voice room right now (from the sound engine; race numbers, without you)
+static std::mutex g_roomMx; static std::vector<int> g_room;
+// for the API (TrackTalk_State): every rider in the room - number, status 1/2/3, speaking (heard), range (0 = unknown)
+struct ApiRider { int num, status, speaking, range; };
+static std::vector<ApiRider> g_apiRiders;   // (g_roomMx)
+static std::atomic<int> g_apiConn{0}; static std::atomic<bool> g_apiTalking{false};
+static const MXBUI_Api* g_ui = nullptr; static int g_uiH = 0;
+static std::mutex g_stMx; static std::string g_status = "Starting ..."; static int g_peers = 0;
+static std::atomic<int> g_meter{-1}; static std::atomic<bool> g_meterOn{false}; static std::string g_meterErr;   // live microphone level (settings preview)
+static std::string Describe() {
+    Cfg c; { std::lock_guard<std::mutex> g(g_cfgMx); c = g_cfg; }
+    std::string st; int peers; { std::lock_guard<std::mutex> g(g_stMx); st = g_status; peers = g_peers; }
+    const bool on = c.enabled != 0;
+    auto num = [](const char* id, const char* label, int v, int mn, int mx, int step, const std::string& text, bool en, const char* tip) {
+        char b[512]; snprintf(b, sizeof b, "{\"type\":\"number\",\"id\":\"%s\",\"label\":\"%s\",\"value\":%d,\"min\":%d,\"max\":%d,\"step\":%d,\"text\":\"%s\",\"slider\":true,\"enabled\":%s,\"tooltip\":\"%s\"}",
+                      id, label, v, mn, mx, step, text.c_str(), en ? "true" : "false", tip);
+        return std::string(b);
+    };
+    // three pages: General (on / off, sound, about), Talking (microphone, push to talk), HUD (voice list, card)
+    auto page = [](std::string& j, const char* next) { if (!j.empty() && j.back() == ',') j.pop_back(); j += next; };
+    std::string j = "{\"pages\":[{\"id\":\"voice\",\"label\":\"General\",\"items\":[";
+    j += std::string("{\"type\":\"toggle\",\"id\":\"enabled\",\"label\":\"TrackTalk (proximity voice)\",\"value\":") + (on ? "true" : "false") +
+         ",\"tooltip\":\"Talk to the riders near you on the same server (experimental)\"},";
+    j += "{\"type\":\"note\",\"text\":\"Status: " + Esc(st) + (peers > 0 ? " - " + std::to_string(peers) + " rider(s) connected" : "") + "\"},";
+    j += "{\"type\":\"heading\",\"label\":\"Sound\"},";
+    j += num("volume", "Volume", c.volume, 0, 200, 5, std::to_string(c.volume) + " %", on, "How loud the other riders are") + ",";
+    j += num("range", "Range", c.range, 10, 100, 5, std::to_string(c.range) + " m", on, "Riders further away are not heard") + ",";
+    j += std::string("{\"type\":\"toggle\",\"id\":\"mute_all\",\"label\":\"Mute everyone\",\"value\":") + (c.muteAll ? "true" : "false") + ",\"enabled\":" + (on ? "true" : "false") + "},";
+    j += "{\"type\":\"heading\",\"label\":\"About\"},";
+    j += "{\"type\":\"note\",\"text\":\"The room is your server: with MXB-UI's Online Services on it comes from there, else TrackTalk asks servers.mxb-mods.com itself "
+         "(server name, track, your Steam ID and race number - you are not listed anywhere for that). "
+         "The sound goes directly from rider to rider, encrypted; the voice service only introduces you. Experimental.\"}";
+    page(j, "]},{\"id\":\"talking\",\"label\":\"Talking\",\"items\":[");
+    j += "{\"type\":\"heading\",\"label\":\"Microphone\"},";
+    j += "{\"type\":\"choice\",\"id\":\"mode\",\"label\":\"Microphone\",\"value\":" + std::to_string(c.mode) + ",\"options\":[\"Push to talk\",\"Voice activation\",\"Always on\",\"Off (listen only)\"],\"enabled\":" + (on ? "true" : "false") + "},";
+    {   // microphone: Windows default or a device by name (the list comes from the sound engine once it may use the microphone)
+        std::vector<std::string> devs; { std::lock_guard<std::mutex> g(g_devMx); devs = g_devices; }
+        int sel = 0; std::string opts = "\"Windows default\"";
+        for (size_t i = 0; i < devs.size(); i++) { opts += ",\"" + Esc(devs[i]) + "\""; if (devs[i] == c.micDevice) sel = (int)i + 1; }
+        if (!c.micDevice.empty() && !sel) { opts += ",\"" + Esc(c.micDevice) + " (not connected)\""; sel = (int)devs.size() + 1; }
+        j += "{\"type\":\"choice\",\"id\":\"mic_device\",\"label\":\"Microphone device\",\"style\":\"dropdown\",\"value\":" + std::to_string(sel) + ",\"options\":[" + opts +
+             "],\"tooltip\":\"Saved by its name - a missing device falls back to the Windows default\"},";
+    }
+    j += "{\"type\":\"heading\",\"label\":\"Controls\"},";
+    j += "{\"type\":\"key\",\"id\":\"ptt_key\",\"label\":\"Push to talk\",\"text\":\"" + Esc(PttName(c)) + "\",\"vk\":" + std::to_string(c.pttPad ? 0 : c.ptt) +
+         ",\"pad\":\"" + PadIcon(c.pttPad) + "\",\"enabled\":" + (on && c.mode == 0 ? "true" : "false") + ",\"tooltip\":\"A key or a controller button\"},";
+    j += "{\"type\":\"heading\",\"label\":\"Level\"},";
+    j += num("mic", "Microphone volume", c.mic, 0, 200, 5, std::to_string(c.mic) + " %", on && c.mode != 3, "How loud the others hear you") + ",";
+    {   // live preview: the microphone level on the same scale as the voice activation level (measured while this page is open)
+        const int lv = g_meter; std::string t;
+        { std::lock_guard<std::mutex> g(g_stMx); t = !g_meterErr.empty() ? g_meterErr : lv < 0 ? "starting the microphone ..." : std::to_string(lv) + " %" + (c.mode == 1 ? (g_meterOn ? " - talking" : " - silent") : ""); }
+        j += "{\"type\":\"meter\",\"id\":\"meter\",\"label\":\"Microphone level (live)\",\"value\":" + std::to_string(lv < 0 ? 0 : lv) +
+             (c.mode == 1 ? ",\"mark\":" + std::to_string(c.vad) : std::string()) + ",\"on\":" + (g_meterOn ? "true" : "false") + ",\"text\":\"" + Esc(t) +
+             "\",\"tooltip\":\"Speak to see how loud you arrive. Voice activation: it opens above the line (the level below)\"},";   // (a level bar, not a slider)
+    }
+    j += num("vad", "Voice activation level", c.vad, 0, 100, 5, std::to_string(c.vad) + " %", on && c.mode == 1, "Higher = you have to speak louder. Compare with the live level above") + ",";
+    page(j, "]},{\"id\":\"hud\",\"label\":\"HUD\",\"items\":[");
+    j += "{\"type\":\"heading\",\"label\":\"Voice list\"},";
+    j += std::string("{\"type\":\"toggle\",\"id\":\"list\",\"label\":\"Voice list\",\"value\":") + (c.list ? "true" : "false") + ",\"tooltip\":\"You and the riders you hear; a green ring = speaking, the microphone shows whether you send\"},";
+    j += "{\"type\":\"choice\",\"id\":\"list_corner\",\"label\":\"Corner\",\"value\":" + std::to_string(c.listCorner) + ",\"options\":[\"Top left\",\"Top right\",\"Bottom left\",\"Bottom right\"],\"enabled\":" + (c.list ? "true" : "false") + "},";
+    j += num("list_size", "Size", c.listSize, 50, 200, 10, std::to_string(c.listSize) + " %", c.list != 0, "Size of the voice list") + ",";
+    j += "{\"type\":\"heading\",\"label\":\"Card while riding\"},";
+    j += "{\"type\":\"choice\",\"id\":\"card\",\"label\":\"TrackTalk card\",\"value\":" + std::to_string(c.overlay) + ",\"options\":[\"Auto (when settings change)\",\"Always\",\"Off\"],\"tooltip\":\"With MXB-UI it is drawn in your theme\"},";
+    j += "{\"type\":\"key\",\"id\":\"card_key\",\"label\":\"Open / close the card\",\"text\":\"" + Esc(KeyName(c.overlayKey)) + "\",\"vk\":" + std::to_string(c.overlayKey) + ",\"tooltip\":\"While it is open, + and - change the range\"},";
+    page(j, "]},{\"id\":\"riders\",\"label\":\"Riders\",\"items\":[");
+    {   // volume per rider: the riders in your voice room now
+        std::vector<int> room; { std::lock_guard<std::mutex> g(g_roomMx); room = g_room; }
+        std::map<int, std::string> names; { std::lock_guard<std::mutex> g(g_meMx); names = g_names; }
+        std::map<std::string, int> vols; { std::lock_guard<std::mutex> g(g_cfgMx); vols = g_riderVol; }
+        j += "{\"type\":\"heading\",\"label\":\"Volume per rider\"},";
+        j += "{\"type\":\"note\",\"text\":\"The riders with TrackTalk on your server. Saved by rider name; 100% = normal, 0% = muted.\"},";
+        int shown = 0;
+        for (int n : room) {
+            auto it = names.find(n); const std::string nm = it != names.end() ? it->second : "";
+            auto v = vols.find(nm); const int pct = nm.empty() || v == vols.end() ? 100 : v->second;
+            const std::string id = "rv_" + std::to_string(n), label = "#" + std::to_string(n) + (nm.empty() ? "" : "  " + nm);
+            j += "{\"type\":\"number\",\"id\":\"" + id + "\",\"label\":\"" + Esc(label) + "\",\"value\":" + std::to_string(pct) +
+                 ",\"min\":0,\"max\":200,\"step\":10,\"text\":\"" + (pct == 0 ? std::string("muted") : std::to_string(pct) + " %") + "\",\"slider\":true,\"enabled\":" +
+                 (nm.empty() ? "false" : "true") + "},";
+            if (++shown >= 40) break;
+        }
+        if (!shown) j += "{\"type\":\"note\",\"text\":\"No other rider with TrackTalk on this server right now.\"},";
+    }
+    page(j, "]}],\"status\":\"MXB TrackTalk " PV_VERSION "\"}");
+    return j;
+}
+static void Publish() { if (g_ui && g_uiH > 0) g_ui->Publish(g_uiH, Describe().c_str()); }
+static int JInt(const char* ev, const char* key, int def) {
+    std::string k = std::string("\"") + key + "\":"; const char* p = strstr(ev, k.c_str()); if (!p) return def; p += k.size();
+    if (!strncmp(p, "true", 4)) return 1; if (!strncmp(p, "false", 5)) return 0; return (int)atof(p);
+}
+static std::string JStr(const char* ev, const char* key) {
+    std::string k = std::string("\"") + key + "\":\""; const char* p = strstr(ev, k.c_str()); if (!p) return ""; p += k.size();
+    const char* e = strchr(p, '"'); return e ? std::string(p, e - p) : "";
+}
+static void OnUiEvent(int, const char* ev, void*) {
+    const std::string type = JStr(ev, "type"), id = JStr(ev, "id");
+    std::string rvName;   // (volume per rider: the name of the rider with that number - looked up before g_cfgMx)
+    if (type == "set" && id.compare(0, 3, "rv_") == 0) { std::lock_guard<std::mutex> g(g_meMx); auto it = g_names.find(atoi(id.c_str() + 3)); if (it != g_names.end()) rvName = it->second; }
+    {
+        std::lock_guard<std::mutex> g(g_cfgMx);
+        auto set = [&](int& f, const char* k, int v) { f = v; IniSet(k, v); };
+        if (type == "set") {
+            const int v = JInt(ev, "value", 0);
+            if (id == "enabled") set(g_cfg.enabled, "enabled", v ? 1 : 0);
+            else if (id == "volume") set(g_cfg.volume, "volume", std::clamp(v, 0, 200));
+            else if (id == "mic") set(g_cfg.mic, "mic", std::clamp(v, 0, 200));
+            else if (id == "range") set(g_cfg.range, "range", std::clamp(v, 10, 100));
+            else if (id == "vad") set(g_cfg.vad, "vad", std::clamp(v, 0, 100));
+            else if (id == "mode") set(g_cfg.mode, "mode", std::clamp(v, 0, 3));
+            else if (id == "mute_all") set(g_cfg.muteAll, "mute_all", v ? 1 : 0);
+            else if (id == "card") set(g_cfg.overlay, "card", std::clamp(v, 0, 2));
+            else if (id == "mic_device") {   // index 0 = Windows default, then the devices the engine reported
+                std::vector<std::string> devs; { std::lock_guard<std::mutex> g(g_devMx); devs = g_devices; }
+                if (v <= 0) g_cfg.micDevice.clear(); else if (v - 1 < (int)devs.size()) g_cfg.micDevice = devs[v - 1];   // (the "not connected" entry: unchanged)
+                WritePrivateProfileStringA("voice", "mic_device", g_cfg.micDevice.c_str(), g_ini.c_str());
+            }
+            else if (id == "list") set(g_cfg.list, "list", v ? 1 : 0);
+            else if (id == "list_corner") set(g_cfg.listCorner, "list_corner", std::clamp(v, 0, 3));
+            else if (id == "list_size") set(g_cfg.listSize, "list_size", std::clamp(v, 50, 200));
+            else if (id.compare(0, 3, "rv_") == 0 && !rvName.empty()) {
+                const int pct = std::clamp((v + 5) / 10 * 10, 0, 200);
+                if (pct == 100) g_riderVol.erase(rvName); else g_riderVol[rvName] = pct;
+                SaveRiderVol();
+            }
+        } else if (type == "bind" && id == "ptt_key") {   // a key, or a controller button (padbit)
+            const int vk = JInt(ev, "vk", 0), pb = JInt(ev, "padbit", 0);
+            if (pb > 0 && pb < 65536) set(g_cfg.pttPad, "ptt_pad", pb);
+            else if (vk > 0 && vk < 256) { set(g_cfg.ptt, "ptt_key", vk); set(g_cfg.pttPad, "ptt_pad", 0); }
+        }
+        else if (type == "bind" && id == "card_key") { const int vk = JInt(ev, "vk", 0); if (vk > 0 && vk < 256) set(g_cfg.overlayKey, "card_key", vk); }
+    }
+    g_cfgVer++;
+    Publish();
+}
+#include "srvaddr.h"   // (the server's address for the own room request: several servers can share a name)
+// the core of MXB-UI is replaceable (updates) - looked up again every few seconds
+typedef int (*FnVoiceInfo)(char*, int);
+static std::string VoiceInfo() {
+    static FnVoiceInfo fn = nullptr; static ULONGLONG next = 0;
+    if (GetTickCount64() >= next) {
+        next = GetTickCount64() + 5000; fn = nullptr;
+        HMODULE mods[512]; DWORD need = 0;
+        if (EnumProcessModules(GetCurrentProcess(), mods, sizeof mods, &need))
+            for (DWORD i = 0; i < need / sizeof(HMODULE) && i < 512 && !fn; i++) fn = (FnVoiceInfo)(void*)GetProcAddress(mods[i], "MXBUI_VoiceInfo");
+    }
+    if (!fn) return "";
+    char b[4096]; const int n = fn(b, sizeof b);
+    return n > 0 ? std::string(b, n) : "";
+}
+
+// MXB-UI says when the player types in the chat / uses one of its views on the track: our keys are ignored then (0 without MXB-UI)
+typedef int (*FnKeysBusy)();
+static bool KeysBusy() {
+    static FnKeysBusy fn = nullptr; static ULONGLONG next = 0;
+    if (GetTickCount64() >= next) {
+        next = GetTickCount64() + 5000; fn = nullptr;
+        HMODULE mods[512]; DWORD need = 0;
+        if (EnumProcessModules(GetCurrentProcess(), mods, sizeof mods, &need))
+            for (DWORD i = 0; i < need / sizeof(HMODULE) && i < 512 && !fn; i++) fn = (FnKeysBusy)(void*)GetProcAddress(mods[i], "MXBUI_KeysBusy");
+    }
+    return fn && fn() != 0;
+}
+
+// ---------------------------------------------------------------- the room without MXB-UI: POST /api/voice/join
+static std::mutex g_tokMx; static std::string g_tok, g_tokKey; static long long g_tokExp = 0; static std::atomic<int> g_joinBusy{0};
+static ULONGLONG g_joinNext = 0;
+static std::string JsonEsc(const std::string& s) { std::string o = "\""; for (unsigned char c : s) { if (c == '"' || c == '\\') { o += '\\'; o += (char)c; } else if (c < 0x20) { char t[8]; snprintf(t, sizeof t, "\\u%04x", c); o += t; } else o += (char)c; } return o + "\""; }
+struct JoinJob { std::string host, body, key; };
+static DWORD WINAPI JoinWorker(void* p) {
+    JoinJob* j = (JoinJob*)p; int status = 0; std::string answer;
+    HINTERNET s = WinHttpOpen(L"MXB-TrackTalk/" PV_VERSION_W, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    HINTERNET c = s ? WinHttpConnect(s, U2W(j->host).c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0) : nullptr;
+    HINTERNET r = c ? WinHttpOpenRequest(c, L"POST", L"/api/voice/join", nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE) : nullptr;
+    if (r) {
+        WinHttpSetTimeouts(r, 5000, 8000, 10000, 10000);
+        if (WinHttpSendRequest(r, L"Content-Type: application/json\r\n", (DWORD)-1L, (LPVOID)j->body.data(), (DWORD)j->body.size(), (DWORD)j->body.size(), 0) && WinHttpReceiveResponse(r, nullptr)) {
+            DWORD code = 0, sz = sizeof code;
+            WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &code, &sz, WINHTTP_NO_HEADER_INDEX);
+            status = (int)code; char buf[1024]; DWORD got = 0;
+            while (WinHttpReadData(r, buf, sizeof buf, &got) && got && answer.size() < 8192) answer.append(buf, got);
+        }
+    }
+    if (r) WinHttpCloseHandle(r); if (c) WinHttpCloseHandle(c); if (s) WinHttpCloseHandle(s);
+    const std::string tok = JStr(answer.c_str(), "token"); long long exp = 0;
+    { const char* e = strstr(answer.c_str(), "\"expires\":"); if (e) exp = atoll(e + 10); }
+    if (status == 200 && !tok.empty() && tok.size() < 2048 && exp > 0) {
+        std::lock_guard<std::mutex> g(g_tokMx); g_tok = tok; g_tokExp = exp; g_tokKey = j->key;
+        Log("room token from the API (own request), valid for %lld s", exp - (long long)time(nullptr));
+    } else {
+        Log("voice join: HTTP %d %s", status, JStr(answer.c_str(), "error").c_str());
+        g_joinNext = GetTickCount64() + (status == 404 || status == 409 ? 60000 : status == 429 ? 30000 : 20000);
+    }
+    delete j; g_joinBusy = 0; return 0;
+}
+// the room for the page: MXB-UI's token when it has one, else our own (asked only after MXB-UI had 10 s to give one)
+static std::string RoomInfo(const Cfg& c) {
+    static ULONGLONG noUiSince = 0;
+    const ULONGLONG now = GetTickCount64();
+    std::string ui = VoiceInfo();
+    if (!ui.empty()) { noUiSince = 0; return ui; }
+    if (!noUiSince) noUiSince = now;
+    Me me; { std::lock_guard<std::mutex> g(g_meMx); me = g_me; }
+    const std::string addr = srvaddr::Current(g_inEvent);   // (the API picks the server by it - by name alone it can be "ambiguous")
+    const int num = g_ownNum;
+    if (me.server.empty() || me.guid.empty() || num <= 0) return "";
+    const std::string key = me.server + "|" + me.track + "|" + std::to_string(num) + "|" + me.guid + "|" + addr;
+    std::string tok; long long exp;
+    { std::lock_guard<std::mutex> g(g_tokMx); if (g_tokKey == key) { tok = g_tok; exp = g_tokExp; } else { tok.clear(); exp = 0; } }
+    const long long left = exp - (long long)time(nullptr);
+    if ((tok.empty() || left < 120) && now - noUiSince >= 10000 && (!addr.empty() || now - noUiSince >= 30000) && now >= g_joinNext && !g_joinBusy) {   // (waits up to 30 s for the address)
+        int z = 0;
+        if (g_joinBusy.compare_exchange_strong(z, 1)) {
+            g_joinNext = now + 15000;   // (the API takes 4 a minute)
+            JoinJob* j = new JoinJob{c.api, "{\"format\":1,\"install_id\":\"" + InstallId() + "\",\"client\":\"tracktalk/" PV_VERSION "\",\"guid\":" + JsonEsc(me.guid) +
+                ",\"name\":" + JsonEsc(me.rider) + ",\"num\":" + std::to_string(num) + ",\"server\":{\"name\":" + JsonEsc(me.server) + ",\"track\":" + JsonEsc(me.track) +
+                ",\"track_id\":" + JsonEsc(me.trackId) + ",\"addr\":" + (addr.empty() ? std::string("null") : JsonEsc(addr)) + "}}", key};
+            HANDLE h = CreateThread(nullptr, 0, JoinWorker, j, 0, nullptr);
+            if (h) CloseHandle(h); else { delete j; g_joinBusy = 0; }
+        }
+    }
+    if (tok.empty() || left <= 0) return "";
+    return "{\"token\":\"" + tok + "\",\"exp\":" + std::to_string(exp) + "}";
+}
+
+// ---------------------------------------------------------------- the game's drawing structures (mxb_api.h, interface 9)
+typedef struct { float m_aafPos[4][2]; int m_iSprite; unsigned long m_ulColor; } SPluginQuad_t;
+typedef struct { char m_szString[100]; float m_afPos[2]; int m_iFont; float m_fSize; int m_iJustify; unsigned long m_ulColor; } SPluginString_t;
+#include "overlay.h"
+
+// ---------------------------------------------------------------- the hidden WebView2 (own thread with a message loop)
+template <class I> struct Handler : I {
+    LONG rc = 1; IID iid; explicit Handler(const IID& i) : iid(i) {} virtual ~Handler() {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID r, void** o) override { if (IsEqualIID(r, IID_IUnknown) || IsEqualIID(r, iid)) { *o = this; AddRef(); return S_OK; } *o = nullptr; return E_NOINTERFACE; }
+    ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&rc); }
+    ULONG STDMETHODCALLTYPE Release() override { LONG r = InterlockedDecrement(&rc); if (!r) delete this; return r; }
+};
+static const IID kEnvDone = {0x4e8a3389,0xc9d8,0x4bd2,{0xb6,0xb5,0x12,0x4f,0xee,0x6c,0xc1,0x4d}};
+static const IID kCtrlDone = {0x6c4819f3,0xc9b7,0x4260,{0x81,0x27,0xc9,0xf5,0xbd,0xe7,0xf6,0x8c}};
+static const IID kPermReq = {0x15e1c6a3,0xc72a,0x4df3,{0x91,0xd7,0xd0,0x97,0xfb,0xec,0x6b,0xfd}};
+static const IID kMsgRecv = {0x57213f19,0x00e6,0x49fa,{0x8e,0x07,0x89,0x8e,0xa0,0x1e,0xcb,0xd2}};
+static const IID kWV3 = {0xa0d6df20,0x3b92,0x416d,{0xaa,0x0c,0x43,0x7a,0x9c,0x72,0x78,0x57}};
+
+static HWND g_wnd = nullptr; static DWORD g_threadId = 0; static HANDLE g_thread = nullptr;
+static ICoreWebView2Controller* g_ctrl = nullptr; static ICoreWebView2* g_wv = nullptr; static bool g_ready = false;
+static std::atomic<bool> g_quit{false};
+static void SetStatus(const std::string& s, int peers) {
+    bool ch; { std::lock_guard<std::mutex> g(g_stMx); ch = s != g_status || peers != g_peers; g_status = s; g_peers = peers; }
+    if (ch) { Log("status: %s (%d)", s.c_str(), peers); Publish(); }
+}
+struct MsgRecv : Handler<ICoreWebView2WebMessageReceivedEventHandler> {
+    MsgRecv() : Handler(kMsgRecv) {}
+    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* a) override {
+        LPWSTR js = nullptr; if (FAILED(a->get_WebMessageAsJson(&js)) || !js) return S_OK;
+        const std::string m = W2U(js); CoTaskMemFree(js);
+        if (JStr(m.c_str(), "type") == "status") SetStatus(JStr(m.c_str(), "text"), JInt(m.c_str(), "peers", 0));
+        else if (JStr(m.c_str(), "type") == "devices") {   // {"list":["name",...]} - the microphones (names only)
+            std::vector<std::string> d; const char* q = strstr(m.c_str(), "\"list\":[");
+            if (q) { q += 8; while (*q && *q != ']' && d.size() < 32) { const char* a = strchr(q, '"'); if (!a) break; std::string v; const char* e = a + 1;
+                     while (*e && *e != '"') { if (*e == '\\' && e[1]) { e++; } v += *e++; } if (!*e) break; d.push_back(v.substr(0, 120)); q = e + 1; } }
+            bool ch; { std::lock_guard<std::mutex> g(g_devMx); ch = d != g_devices; g_devices = d; }
+            if (ch) { Log("microphones: %d", (int)d.size()); Publish(); }
+        }
+        else if (JStr(m.c_str(), "type") == "meter") {
+            const int lv = JInt(m.c_str(), "level", -1); const bool o = JInt(m.c_str(), "on", 0) != 0; const std::string err = JStr(m.c_str(), "err");
+            bool ch; { std::lock_guard<std::mutex> g(g_stMx); ch = lv != g_meter || o != g_meterOn || err != g_meterErr; g_meterErr = err; }
+            g_meter = lv; g_meterOn = o;
+            if (ch && g_ui && g_uiH > 0 && g_ui->IsShown(g_uiH)) Publish();
+        }
+        else if (JStr(m.c_str(), "type") == "hud") {   // {"conn":0..2,"talking":bool,"near":n,"speaking":[num,...]}
+            HudState h; h.conn = JInt(m.c_str(), "conn", 0); h.talking = JInt(m.c_str(), "talking", 0) != 0; h.nearby = JInt(m.c_str(), "near", 0);
+            const char* sp = strstr(m.c_str(), "\"speaking\":["); if (sp) { sp += 12; while (*sp && *sp != ']' && h.speaking.size() < 16) { if (isdigit((unsigned char)*sp)) { h.speaking.push_back(atoi(sp)); while (isdigit((unsigned char)*sp)) sp++; } else sp++; } }
+            const char* hd = strstr(m.c_str(), "\"heard\":[");   // [[num,speaking],...] closest first
+            if (hd) { hd += 9; int a = 0, b = 0, st = 1; while (h.heard.size() < 12 && (hd = strchr(hd, '[')) && sscanf(hd, "[%d,%d,%d]", &a, &b, &st) >= 2) { h.heard.push_back({a, b != 0, st}); st = 1; hd++; } }
+            {   // the voice room (for the page "Riders")
+                std::vector<int> room; const char* rm = strstr(m.c_str(), "\"room\":[");
+                if (rm) { rm += 8; while (*rm && *rm != ']' && room.size() < 64) { if (isdigit((unsigned char)*rm)) { room.push_back(atoi(rm)); while (isdigit((unsigned char)*rm)) rm++; } else rm++; } }
+                std::sort(room.begin(), room.end());
+                std::vector<ApiRider> ar; const char* rr = strstr(m.c_str(), "\"riders\":[");
+                if (rr) { rr += 10; int a = 0, b = 0, c2 = 0, d2 = 0; while (ar.size() < 64 && (rr = strchr(rr, '[')) && sscanf(rr, "[%d,%d,%d,%d]", &a, &b, &c2, &d2) == 4) { ar.push_back({a, b, c2, d2}); rr++; } }
+                { std::lock_guard<std::mutex> g(g_roomMx); g_apiRiders.swap(ar); }
+                g_apiConn = JInt(m.c_str(), "conn", 0); g_apiTalking = JInt(m.c_str(), "talking", 0) != 0;
+                bool ch; { std::lock_guard<std::mutex> g(g_roomMx); ch = room != g_room; g_room = room; }
+                if (ch && g_ui && g_uiH > 0 && g_ui->IsShown(g_uiH)) Publish();
+            }
+            std::lock_guard<std::mutex> g(g_hudMx); g_hud = h;
+        }
+        else if (JStr(m.c_str(), "type") == "log") Log("page: %s", JStr(m.c_str(), "text").c_str());
+        return S_OK;
+    }
+};
+struct PermReq : Handler<ICoreWebView2PermissionRequestedEventHandler> {
+    PermReq() : Handler(kPermReq) {}
+    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2*, ICoreWebView2PermissionRequestedEventArgs* a) override {
+        COREWEBVIEW2_PERMISSION_KIND k; a->get_PermissionKind(&k);
+        const bool mic = k == COREWEBVIEW2_PERMISSION_KIND_MICROPHONE;
+        a->put_State(mic ? COREWEBVIEW2_PERMISSION_STATE_ALLOW : COREWEBVIEW2_PERMISSION_STATE_DENY);   // (only the microphone)
+        Log("permission %d: %s", (int)k, mic ? "allowed (microphone)" : "denied");
+        return S_OK;
+    }
+};
+struct CtrlDone : Handler<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler> {
+    CtrlDone() : Handler(kCtrlDone) {}
+    HRESULT STDMETHODCALLTYPE Invoke(HRESULT hr, ICoreWebView2Controller* c) override {
+        if (FAILED(hr) || !c) { Log("WebView2 controller failed: 0x%08lx", hr); SetStatus("Sound engine could not start (WebView2)", 0); return S_OK; }
+        g_ctrl = c; c->AddRef(); c->get_CoreWebView2(&g_wv);
+        RECT r = {0, 0, 1, 1}; c->put_Bounds(r); c->put_IsVisible(TRUE);
+        EventRegistrationToken t;
+        MsgRecv* m = new MsgRecv(); g_wv->add_WebMessageReceived(m, &t); m->Release();
+        PermReq* p = new PermReq(); g_wv->add_PermissionRequested(p, &t); p->Release();
+        ICoreWebView2_3* w3 = nullptr;
+        if (SUCCEEDED(g_wv->QueryInterface(kWV3, (void**)&w3)) && w3) {   // https://tracktalk.local/ = plugins\mxb_tracktalk_data\web\ (a secure origin: microphone allowed)
+            w3->SetVirtualHostNameToFolderMapping(L"tracktalk.local", g_webDir.c_str(), COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_DENY_CORS);
+            w3->Release();
+        }
+        g_wv->Navigate(L"https://tracktalk.local/voice.html");
+        g_ready = true; Log("WebView2 ready");
+        return S_OK;
+    }
+};
+struct EnvDone : Handler<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler> {
+    EnvDone() : Handler(kEnvDone) {}
+    HRESULT STDMETHODCALLTYPE Invoke(HRESULT hr, ICoreWebView2Environment* env) override {
+        if (FAILED(hr) || !env) { Log("WebView2 environment failed: 0x%08lx", hr); SetStatus("Sound engine could not start (WebView2 runtime?)", 0); return S_OK; }
+        CtrlDone* d = new CtrlDone(); env->CreateCoreWebView2Controller(g_wnd, d); d->Release();
+        return S_OK;
+    }
+};
+static std::string OwnName() {   // (the voice service's admin view) the own entry's name, else the profile's rider name
+    std::lock_guard<std::mutex> g(g_meMx); const int n = g_ownNum;
+    auto it = g_names.find(n); return it != g_names.end() ? it->second : g_me.rider;
+}
+// 10 times a second: settings, room token, push-to-talk and positions to the page
+static void Tick() {
+    Cfg c; { std::lock_guard<std::mutex> g(g_cfgMx); c = g_cfg; }
+    CardTick(c);
+    if (!g_ready || !g_wv) return;
+    const bool ptt = c.mode == 0 && (c.pttPad ? PadDown(c.pttPad) : (c.ptt && (GetAsyncKeyState(c.ptt) & 0x8000) != 0 && !KeysBusy()));   // (key or controller button)
+    static ULONGLONG nextIni = 0; static FILETIME iniTime = {};   // settings.ini changed by hand (players without MXB-UI): read again
+    if (GetTickCount64() >= nextIni) {
+        nextIni = GetTickCount64() + 2000; WIN32_FILE_ATTRIBUTE_DATA a;
+        if (GetFileAttributesExA(g_ini.c_str(), GetFileExInfoStandard, &a) && CompareFileTime(&a.ftLastWriteTime, &iniTime) != 0) {
+            const bool first = !iniTime.dwLowDateTime && !iniTime.dwHighDateTime; iniTime = a.ftLastWriteTime;
+            if (!first) { LoadCfg(); g_cfgVer++; Publish(); { std::lock_guard<std::mutex> g(g_cfgMx); c = g_cfg; } }
+        }
+    }
+    std::string info = c.enabled && g_inEvent ? RoomInfo(c) : "";
+    std::string vols;   // volume per rider, by race number on this server: {"57":40,...}
+    {
+        std::map<std::string, int> rv; { std::lock_guard<std::mutex> g(g_cfgMx); rv = g_riderVol; }
+        if (!rv.empty()) { std::lock_guard<std::mutex> g(g_meMx); for (auto& kv : g_names) { auto v = rv.find(kv.second); if (v != rv.end()) vols += (vols.empty() ? "\"" : ",\"") + std::to_string(kv.first) + "\":" + std::to_string(v->second); } }
+    }
+    std::string j = "{\"type\":\"tick\",\"cfg\":{\"enabled\":" + std::to_string(c.enabled) + ",\"volume\":" + std::to_string(c.volume) + ",\"mic\":" + std::to_string(c.mic) +
+                    ",\"range\":" + std::to_string(c.range) + ",\"mode\":" + std::to_string(c.mode) + ",\"muteAll\":" + std::to_string(c.muteAll) + ",\"vad\":" + std::to_string(c.vad) +
+                    ",\"server\":\"" + Esc(c.server) + "\",\"micDevice\":\"" + Esc(c.micDevice) + "\",\"vols\":{" + vols + "}},\"me\":{\"ver\":\"" PV_VERSION "\",\"name\":\"" + Esc(OwnName()) + "\"},\"preview\":" + (g_ui && g_uiH > 0 && g_ui->IsShown(g_uiH) ? "true" : "false") + ",\"ptt\":" + (ptt ? "true" : "false") + ",\"inEvent\":" + (g_inEvent ? "true" : "false") + ",\"room\":" + (info.empty() ? "null" : info) + ",\"pos\":[";
+    { std::lock_guard<std::mutex> g(g_posMx); char b[160]; bool f = true;
+      for (const Pos& p : g_pos) { snprintf(b, sizeof b, "%s[%d,%.2f,%.2f,%.2f,%.1f]", f ? "" : ",", p.num, p.x, p.y, p.z, p.yaw); j += b; f = false; } }
+    j += "]}";
+    g_wv->PostWebMessageAsJson(U2W(j).c_str());
+}
+static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_TIMER) { Tick(); return 0; }
+    return DefWindowProcW(h, m, w, l);
+}
+static DWORD WINAPI EngineThread(void*) {
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    WNDCLASSW wc = {}; wc.lpfnWndProc = WndProc; wc.hInstance = g_self; wc.lpszClassName = L"MXBTrackTalkHost"; RegisterClassW(&wc);
+    g_wnd = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"MXB TrackTalk", WS_POPUP, -32000, -32000, 1, 1, nullptr, nullptr, g_self, nullptr);
+    HMODULE l = LoadLibraryW((g_dataFolder + L"WebView2Loader.dll").c_str());
+    if (!l) l = LoadLibraryW((g_pluginDir + L"mxb_htmlui_data\\WebView2Loader.dll").c_str());
+    if (!l) l = LoadLibraryW((g_pluginDir + L"mxb-ui_data\\WebView2Loader.dll").c_str());   // (MXB-UI 0.11.3 and before)
+    typedef HRESULT (STDAPICALLTYPE* FnCreate)(PCWSTR, PCWSTR, ICoreWebView2EnvironmentOptions*, ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler*);
+    FnCreate create = l ? (FnCreate)(void*)GetProcAddress(l, "CreateCoreWebView2EnvironmentWithOptions") : nullptr;
+    if (!create) { Log("WebView2Loader.dll missing"); SetStatus("Sound engine missing (WebView2Loader.dll)", 0); }
+    else {
+        // own browser arguments (a separate data folder = a separate browser, MXB-UI's is not affected); the variable is put back
+        wchar_t old[2048] = L""; const DWORD had = GetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", old, 2048);
+        SetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", L"--autoplay-policy=no-user-gesture-required --disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows");
+        EnvDone* e = new EnvDone();
+        const HRESULT hr = create(nullptr, (g_localDir + L"WebView2").c_str(), nullptr, e); e->Release();
+        SetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", had ? old : nullptr);
+        Log("starting WebView2: 0x%08lx", hr);
+    }
+    SetTimer(g_wnd, 1, 100, nullptr);
+    MSG msg;
+    while (!g_quit && GetMessageW(&msg, nullptr, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+    KillTimer(g_wnd, 1);
+    g_ready = false;
+    if (g_wv) { g_wv->Release(); g_wv = nullptr; }
+    if (g_ctrl) { g_ctrl->Close(); g_ctrl->Release(); g_ctrl = nullptr; }
+    DestroyWindow(g_wnd); g_wnd = nullptr;
+    CoUninitialize();
+    return 0;
+}
+
+// ---------------------------------------------------------------- the game's plugin interface
+extern "C" {
+__declspec(dllexport) void TTCore_Init(const wchar_t* pluginDir) { g_loaderDir = pluginDir ? pluginDir : L""; }   // (the loader, before Startup)
+__declspec(dllexport) const char* GetModID() { return "mxbikes"; }
+__declspec(dllexport) int GetModDataVersion() { return 8; }
+__declspec(dllexport) int GetInterfaceVersion() { return 9; }
+__declspec(dllexport) int Startup(char* savePath) {
+    wchar_t p[MAX_PATH]; GetModuleFileNameW(g_self, p, MAX_PATH);
+    g_pluginDir = p; g_pluginDir = g_pluginDir.substr(0, g_pluginDir.find_last_of(L"\\/") + 1);
+    if (!g_loaderDir.empty()) g_pluginDir = g_loaderDir;   // (run by the loader)
+    // its data folder, named like the plugin (mxb_tracktalk.dlo + mxb_tracktalk_data); the old name until
+    // MXB-UI's updater has moved it
+    g_dataName = GetFileAttributesW((g_pluginDir + L"mxb_tracktalk_data\\web").c_str()) != INVALID_FILE_ATTRIBUTES || GetFileAttributesW((g_pluginDir + L"tracktalk_data").c_str()) == INVALID_FILE_ATTRIBUTES
+               ? "mxb_tracktalk_data" : "tracktalk_data";
+    g_dataFolder = g_pluginDir + std::wstring(g_dataName.begin(), g_dataName.end()) + L"\\"; g_webDir = g_dataFolder + L"web";
+    PWSTR la = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &la))) { g_localDir = std::wstring(la) + L"\\MXBTrackTalk\\"; CoTaskMemFree(la); }
+    CreateDirectoryW(g_localDir.c_str(), nullptr);
+    std::string sp = savePath ? savePath : ""; if (!sp.empty() && sp.back() != '\\' && sp.back() != '/') sp += '\\';
+    CreateDirectoryA((sp + "tracktalk").c_str(), nullptr);
+    g_ini = sp + "tracktalk\\settings.ini";
+    if (GetFileAttributesA(g_ini.c_str()) == INVALID_FILE_ATTRIBUTES)   // (the settings of the test builds before the rename - "proxvoice")
+        CopyFileA((sp + "proxvoice\\settings.ini").c_str(), g_ini.c_str(), TRUE);
+    WriteDefaults(); LoadCfg(); LoadRiderVol();
+    g_testNoName = IniInt("test_no_name", 0) != 0;   // (test only: find the own race number by the position, not the name)
+    LoadFontAdvances(FN_BOLD, g_dataFolder + L"fonts\\Inter-SemiBold.fnt"); LoadFontAdvances(FN_REG, g_dataFolder + L"fonts\\Inter-Regular.fnt");   // (voice list: exact name widths)
+    Log("MXB TrackTalk (proximity voice) %s starting", PV_VERSION);
+    if ((g_ui = MXBUI_Load()) != nullptr && (g_uiH = g_ui->Register("tracktalk", "MXB TrackTalk", PV_VERSION, "mxb-mods.com")) > 0) {
+        g_ui->SetCallback(g_uiH, OnUiEvent, nullptr); Publish();
+    } else Log("MXB-UI not found - running on its own (settings: %s, room from the API)", g_ini.c_str());
+    srvaddr::Start();
+    g_quit = false;
+    g_thread = CreateThread(nullptr, 0, EngineThread, nullptr, 0, &g_threadId);
+    return 0;
+}
+__declspec(dllexport) void Shutdown() {
+    g_quit = true;
+    if (g_threadId) PostThreadMessageW(g_threadId, WM_QUIT, 0, 0);
+    if (g_thread) { WaitForSingleObject(g_thread, 3000); CloseHandle(g_thread); g_thread = nullptr; }
+    if (g_ui && g_uiH > 0) { g_ui->SetCallback(g_uiH, nullptr, nullptr); g_ui->Unregister(g_uiH); }
+    g_ui = nullptr; g_uiH = 0;
+    srvaddr::Stop();
+    Log("stopped");
+}
+// SPluginsBikeEvent_t (interface 9): rider name [0], category [344], track ID [444], track name [544], server name [652, 64],
+// server type [716], GUID [720] - the own rider and the server, for the room without MXB-UI
+__declspec(dllexport) void EventInit(void* data, int size) {
+    std::lock_guard<std::mutex> g(g_meMx); g_me = Me();
+    if (!data || size < 820) { Log("event: %d bytes (expected 820) - no own room", size); return; }
+    const char* d = (const char*)data;
+    g_me.rider = Utf8(d, 100); g_me.trackId = Utf8(d + 444, 100); g_me.track = Utf8(d + 544, 100); g_me.server = Utf8(d + 652, 64); g_me.guid = Utf8(d + 720, 100);
+    if (g_me.guid.size() != 18 || g_me.guid.compare(0, 2, "FF")) g_me.guid.clear();
+    Log("event: %s, %s", g_me.server.empty() ? "offline" : "a multiplayer server", g_me.guid.empty() ? "no GUID" : "GUID known");
+}
+__declspec(dllexport) void EventDeinit() { std::lock_guard<std::mutex> g(g_meMx); g_me = Me(); }
+// SPluginsBikeData_t: world position of the own bike at 24 / 32 (x / z)
+__declspec(dllexport) void RunTelemetry(void* data, int size, float, float) {
+    if (!data || size < 36) return;
+    g_telX = *(const float*)((const char*)data + 24); g_telZ = *(const float*)((const char*)data + 32); g_telAt = GetTickCount64();
+}
+__declspec(dllexport) void RunStop() { g_telAt = 0; }
+// the card without MXB-UI (overlay.h): sprites and fonts from plugins\mxb_tracktalk_data\ (paths are relative to the plugins folder)
+__declspec(dllexport) int DrawInit(int* numSprites, char** spriteNames, int* numFonts, char** fontNames) {
+    // (relative to the plugins folder - the folder found at the start)
+    static const char* kSprites[] = { "corner", "keycap", "circle", "mic", "speaker", "helmet", "ring", "mic-off", "noconn" };
+    static const char* kFonts[] = { "Inter-SemiBold", "Inter-Regular" };
+    static std::string sp, fn;
+    sp.clear(); fn.clear();
+    for (const char* n : kSprites) { sp += g_dataName + "\\textures\\" + n + ".tga"; sp += '\0'; }
+    for (const char* n : kFonts) { fn += g_dataName + "\\fonts\\" + n + ".fnt"; fn += '\0'; }
+    static char sprites[512], fonts[160];
+    memcpy(sprites, sp.data(), std::min(sp.size(), sizeof sprites - 1)); memcpy(fonts, fn.data(), std::min(fn.size(), sizeof fonts - 1));
+    *numSprites = 9; *spriteNames = sprites; *numFonts = 2; *fontNames = fonts;
+    return 0;
+}
+__declspec(dllexport) void Draw(int, int* numQuads, void** quads, int* numStrings, void** strings) {
+    BuildDraw();
+    *numQuads = (int)g_quads.size(); *quads = g_quads.empty() ? nullptr : g_quads.data();
+    *numStrings = (int)g_strs.size(); *strings = g_strs.empty() ? nullptr : g_strs.data();
+}
+__declspec(dllexport) void RaceEvent(void*, int) { srvaddr::Reset(); g_inEvent = true; g_ownNum = -1; g_cand = -1; g_candHits = 0; { std::lock_guard<std::mutex> g(g_meMx); g_names.clear(); } std::lock_guard<std::mutex> g(g_posMx); g_pos.clear(); }
+__declspec(dllexport) void RaceDeinit() { g_inEvent = false; g_ownNum = -1; { std::lock_guard<std::mutex> g(g_meMx); g_names.clear(); } std::lock_guard<std::mutex> g(g_posMx); g_pos.clear(); }
+// SPluginsRaceAddEntry_t: race number, name [100] ... / SPluginsRaceRemoveEntry_t: race number
+__declspec(dllexport) void RaceAddEntry(void* data, int size) {
+    if (!data || size < 104) return;
+    { std::lock_guard<std::mutex> g(g_meMx); g_names[*(const int*)data] = Utf8((const char*)data + 4, 100); }
+    if (g_ownNum <= 0) NumFromName();
+}
+__declspec(dllexport) void RaceRemoveEntry(void* data, int size) {
+    if (!data || size < 4) return;
+    const int n = *(const int*)data; { std::lock_guard<std::mutex> g(g_meMx); g_names.erase(n); }
+    if (n == g_ownNum) g_ownNum = -1;
+}
+// SPluginsRaceTrackPosition_t: race number, x, y, z (meters, y up), yaw (degrees from north), track position, crashed
+__declspec(dllexport) void RaceTrackPosition(int n, void* arr, int elem) {
+    if (!arr || n <= 0 || elem < 24) return;
+    std::lock_guard<std::mutex> g(g_posMx); g_pos.clear();
+    for (int i = 0; i < n && i < 128; i++) {
+        const char* e = (const char*)arr + (size_t)i * elem; Pos p;
+        p.num = *(const int*)e; p.x = *(const float*)(e + 4); p.y = *(const float*)(e + 8); p.z = *(const float*)(e + 12); p.yaw = *(const float*)(e + 16);
+        p.crashed = elem >= 28 ? *(const int*)(e + 24) : 0;
+        g_pos.push_back(p);
+    }
+    // the own race number: the rider at the own bike's position (closest < 2 m, the next one > 4 m away), 10 times in a row
+    if (g_telAt && GetTickCount64() - g_telAt < 500 && g_pos.size() > 0) {
+        int best = -1; float d1 = 1e9f, d2 = 1e9f;
+        for (const Pos& q : g_pos) { const float d = std::hypot(q.x - g_telX, q.z - g_telZ); if (d < d1) { d2 = d1; d1 = d; best = q.num; } else if (d < d2) d2 = d; }
+        if (best > 0 && d1 < 2.f && d2 > 4.f) {
+            if (best == g_cand) g_candHits++; else { g_cand = best; g_candHits = 1; }
+            if (g_candHits >= 10 && g_ownNum != best) { g_ownNum = best; Log("own race number %d (by position)", best); }
+        }
+    }
+}
+}
+BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID) {
+    if (reason == DLL_PROCESS_ATTACH) { g_self = h; DisableThreadLibraryCalls(h); }
+    return TRUE;
+}
+
+// ---------------------------------------------------------------- the API for other plugins (voice/tracktalk_api.h)
+// "TrackTalk should have an API: connected / disconnected, talking, muted, range per user" - e.g. MXBMRP3's map
+// can draw each rider's talk radius. Read-only, any thread, no MXB-UI needed: GetProcAddress(GetModuleHandleA("mxb_tracktalk.dlo"),
+// "TrackTalk_State"). Writes JSON (UTF-8, 0-terminated) into buf; returns its length, or -(bytes needed) when buf is too small.
+extern "C" __declspec(dllexport) int TrackTalk_State(char* buf, int size) {
+    Cfg c; { std::lock_guard<std::mutex> g(g_cfgMx); c = g_cfg; }
+    std::vector<ApiRider> rs; { std::lock_guard<std::mutex> g(g_roomMx); rs = g_apiRiders; }
+    std::map<int, std::string> names; { std::lock_guard<std::mutex> g(g_meMx); names = g_names; }
+    const int conn = c.enabled && g_inEvent ? (int)g_apiConn : 0;
+    static const char* kConn[] = { "off", "connecting", "connected" };
+    std::string j = std::string("{\"api\":1,\"version\":\"" PV_VERSION "\",\"enabled\":") + (c.enabled ? "true" : "false") +
+        ",\"conn\":\"" + kConn[std::clamp(conn, 0, 2)] + "\",\"me\":{\"num\":" + std::to_string(g_ownNum > 0 ? (int)g_ownNum : 0) +
+        ",\"talking\":" + (conn == 2 && g_apiTalking ? "true" : "false") + ",\"micOff\":" + (!c.enabled || c.mode == 3 ? "true" : "false") +
+        ",\"muteAll\":" + (c.muteAll ? "true" : "false") + ",\"range\":" + std::to_string(c.range) + "},\"riders\":[";
+    static const char* kStatus[] = { "none", "voice", "micOff", "noLink" };
+    bool first = true;
+    if (conn == 2) for (const ApiRider& r : rs) {
+        auto n = names.find(r.num);
+        j += std::string(first ? "" : ",") + "{\"num\":" + std::to_string(r.num) + ",\"name\":" + JsonEsc(n != names.end() ? n->second : "") +
+             ",\"status\":\"" + kStatus[std::clamp(r.status, 0, 3)] + "\",\"talking\":" + (r.speaking ? "true" : "false") + ",\"range\":" + std::to_string(r.range) + "}";
+        first = false;
+    }
+    j += "]}";
+    if (!buf || size <= (int)j.size()) return -(int)j.size() - 1;
+    memcpy(buf, j.c_str(), j.size() + 1);
+    return (int)j.size();
+}

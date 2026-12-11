@@ -1,0 +1,94 @@
+# MXB TrackTalk
+
+Proximity voice chat for **MX Bikes**. On a multiplayer server you hear the riders near you – the closer, the louder, and
+from the direction they are in. TrackTalk is a game plugin of its own: it runs with or without
+[MXB-UI](https://dmkrtz.github.io/mxb-ui/); with MXB-UI its settings appear in the game's menus and its card is drawn
+in the player's theme.
+
+Documentation for players and plugin authors: <https://dmkrtz.github.io/mxb-ui/tracktalk.html>
+
+## Features
+
+- **3D proximity voice** – volume and direction from the riders' positions (HRTF), per-rider volume, mute all.
+- **Microphone modes** – push to talk (key or controller button), voice activation, always on, listen only.
+- **Voice activation that keeps up with speech** – speech band only, adapts to room noise, ignores clicks, holds through
+  pauses between words, no cut-off first syllable.
+- **Peer to peer** – voice goes directly between the riders, encrypted; no voice server.
+- **On screen** – a voice list (who you hear, who speaks) and a status card; drawn by the plugin itself, or by MXB-UI.
+- **Hot-swappable** – updates of the voice core are taken over while the game runs (in the menus).
+- **API** – other plugins can read who is connected, talking, muted, and every rider's range (`TrackTalk_State`).
+
+## How it works
+
+| Part | Source | What it does |
+|---|---|---|
+| Loader | `src/ttloader.cpp` → `mxb_tracktalk.dlo` | What the game loads (plugin interface 9). Runs a private copy of the core, swaps it for a new one while the game runs (only outside an event, or when the player installs an update), keeps the event / race state for the new core. Exports `TrackTalk_State`. |
+| Core | `src/tracktalk.cpp` → `mxb_tracktalk_data\tracktalk_core.dll` | Rider positions and entries from the game, the own rider and server, settings, the room token, the overlay (`src/overlay.h`), the sound engine host (hidden WebView2). |
+| Sound engine | `web/voice.js` | Microphone, voice activation, WebRTC between the riders, Web Audio (a panner per rider), position hold for hitches in the game's data. |
+| Signalling | `server/signal.js` | Node.js, no dependencies. One room per game server; checks the signed room token and relays the WebRTC handshake. Never carries voice. |
+
+Design decisions and why:
+
+- **Positions are never sent.** The game already gives every plugin all riders' positions; each client computes the
+  distances itself. Nothing to sync, nothing to cheat with.
+- **Peer to peer instead of a voice server.** Lowest latency, no server bandwidth, end-to-end encryption (DTLS-SRTP).
+  The trade-off: without a relay (TURN) a few strict network combinations cannot connect.
+- **Range = hearing radius.** Each rider hears the others within his own range; riders share their ranges so a voice is
+  only sent to riders whose range reaches the speaker (less upload on full servers).
+- **A WebView2 sound engine.** WebRTC, Opus, echo cancellation, noise suppression and HRTF audio come from the browser
+  engine that MXB-UI already ships – no native media stack in the plugin.
+- **Loader + core.** The game loads plugins only at its start; the split lets the voice chat update without a restart.
+- **Rooms by server, signed.** A room is the game server the rider is on; the token comes from MXB-UI's Online Services
+  or, without MXB-UI, from the server-list API. The signalling service accepts only valid tokens.
+
+## Services
+
+| Service | Purpose |
+|---|---|
+| `wss://voice.mxb-mods.com/ws` | Signalling (introduces the riders of a room). Setting `server=`. |
+| `https://servers.mxb-mods.com/api/voice/join` | Room token without MXB-UI (server name, track, rider, GUID → room). Setting `api=`. |
+| `stun.cloudflare.com` | STUN, to find the public address for the direct connection. |
+
+Privacy: local network addresses are removed from everything exchanged; only the public address the connection needs is
+used. The services keep their state in memory only.
+
+## Repository layout
+
+```
+src/            loader (ttloader.cpp), core (tracktalk.cpp), overlay, network watch
+web/            sound engine (voice.html, voice.js)
+server/         signalling service (signal.js) + tests and service scripts
+data/           textures, fonts, third-party licenses (shipped in mxb_tracktalk_data\)
+docs/           documentation (published on the MXB-UI website)
+tools/          asset tools (sprites)
+tracktalk_api.h API header for other plugins
+```
+
+## Building
+
+TrackTalk is built together with MXB-UI: check this repository out as `voice\` inside the
+[mxb-ui](https://github.com/dmkrtz/mxb-ui) repository and run its `build.ps1` (MinGW-w64, C++20; WebView2 SDK from MXB-UI's
+`third_party\`). Output: `dist\plugins\mxb_tracktalk.dlo` and `dist\plugins\mxb_tracktalk_data\`.
+
+Settings: `Documents\PiBoSo\MX Bikes\tracktalk\settings.ini` (written with all keys on the first start, read again when it
+changes). Log: `%LOCALAPPDATA%\MXBTrackTalk\tracktalk.log`.
+
+## Tests
+
+- `node server/test-signal.js` – signalling: rooms, relay, wrong / expired tokens, refresh, leave.
+- `node server/test-webrtc.mjs` – two headless browser pages with a fake microphone: connection, a rider at 20 m heard,
+  at 200 m silent.
+
+## Third-party
+
+Inter font, Font Awesome icons, WebView2 – see `data/licenses/THIRD_PARTY.txt`.
+
+## Credits
+
+MXB TrackTalk is made by **dmkrtz**, developed together with **Claude** (Anthropic) as an AI pair programmer.
+Third-party parts, their authors and licences: [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md).
+
+## Licence
+
+Source-available, not open source: you may read, analyse, review and build this code to verify the releases – see
+[`LICENSE`](LICENSE). Copyright (c) 2026 dmkrtz.

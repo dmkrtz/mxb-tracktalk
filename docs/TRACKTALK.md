@@ -1,0 +1,207 @@
+# MXB TrackTalk – Proximity Voice & API
+
+**MXB TrackTalk** is proximity voice chat for MX Bikes: on a multiplayer server you hear the riders near you – the closer,
+the louder, and from the direction they are in. It is a game plugin of its own (`plugins\mxb_tracktalk.dlo`); it runs
+without MXB-UI, and with MXB-UI its settings appear under **Settings > Plugins** and in the floating plugin window.
+TrackTalk is shipped with the MXB-UI download.
+
+This page explains how it works and how other plugins can read its state (for example to draw each rider's hearing
+radius on a track map).
+
+## How it works
+
+### Positions: from the game, never sent
+
+TrackTalk does **not** send any positions. The game already gives every plugin the positions of all riders on the server
+(`RaceTrackPosition`, about ten times a second) through its own netcode. Each TrackTalk client works out every distance
+itself from these positions.
+
+### Rooms: one per game server
+
+Everyone with TrackTalk on the same game server is in the same voice room. The room is identified by the server you are
+on; a signed room token comes from MXB-UI's Online Services, or – without MXB-UI – from `servers.mxb-mods.com`. A small
+signalling service (`voice.mxb-mods.com`) only introduces the riders of a room to each other; it never hears any voice.
+
+### Voice: peer to peer, encrypted
+
+Voice goes **directly between the riders** (WebRTC, Opus, end-to-end encrypted with DTLS-SRTP). There is no voice server
+in between. Your local network addresses are filtered out before anything is exchanged – only the public address that
+the connection needs is used. (There is no relay server yet: on a few strict networks two riders cannot connect; they
+are shown as "no link".)
+
+### Range: who hears whom
+
+- Every rider has a **range** (10–100 m, setting "Range": *riders further away are not heard*). It is the rider's
+  **hearing** radius: you hear everybody within your own range.
+- Each listener sets volume and 3D direction from the game's positions (HRTF panning, linear fade from 3 m out to the
+  range). Beyond the range a rider is silent.
+- The riders tell each other their ranges. **Your voice is only sent to riders whose range reaches you** (with a margin
+  of 10–20 m so it does not flicker at the edge) – less upload on full servers. If a rider's range or position is not
+  known, your voice goes to him anyway.
+
+### Hitches in the game's positions
+
+If a rider briefly drops out of the game's position data (a hitch of the game's netcode), he is **not muted**: his last
+position is kept for up to 1.5 s and carried on with his speed and heading (for at most 0.6 s), then he is gone.
+Lost voice packets are covered by WebRTC / Opus (packet loss concealment and jitter buffer).
+
+### Talking
+
+Three microphone modes plus listen-only:
+
+| Mode | What it does |
+|---|---|
+| Push to talk | Sends while the key is held (default **P**, or a controller button). |
+| Voice activation | Sends while you speak: it listens every 10 ms to the speech band only, follows the noise of your room, ignores clicks and knocks, keeps sending through short pauses between words (0.7 s) and starts 0.1 s early, so the first syllable is not cut off. Threshold: "Voice activation level". |
+| Always on | Sends all the time. |
+| Listen only | Microphone off – you still hear the others. |
+
+### On screen
+
+- **Voice list** (top left by default): you and the riders you hear, closest first, with a green ring while someone speaks.
+- **TrackTalk card** (bottom right): state, range, push-to-talk key – shown when you change something or pin it with the
+  card key (default **I**; while pinned **+** / **-** change the range). With MXB-UI it is drawn in your theme.
+- **Server browser** (with MXB-UI): a voice badge shows how many riders on a server use TrackTalk.
+
+## Files and updates
+
+| File | What |
+|---|---|
+| `plugins\mxb_tracktalk.dlo` | The **loader** the game loads at its start. Small and rarely changed. |
+| `plugins\mxb_tracktalk_data\tracktalk_core.dll` | The voice chat itself (the **core**). |
+| `plugins\mxb_tracktalk_data\web\` | The sound engine (runs in a hidden WebView2). |
+| `Documents\PiBoSo\MX Bikes\tracktalk\settings.ini` | Settings (also editable without MXB-UI). |
+| `%LOCALAPPDATA%\MXBTrackTalk\tracktalk.log` | Log. |
+
+TrackTalk is **hot-swappable** (since 0.4.0): the loader runs a private copy of the core, so an update can replace the core
+while the game runs. A new core is taken over **only in the menus, never during a race** – or at once when the player
+installs an MXB-UI update himself. Only a new loader needs a game restart (MXB-UI then shows "Restart MX Bikes").
+
+## API for other plugins
+
+TrackTalk exports one function that any MX Bikes plugin can call to read the voice state: who is connected, who is
+talking, who has the microphone off, and every rider's range. **Read-only, no MXB-UI needed, callable from any thread.**
+Available since TrackTalk 0.3.1 (MXB-UI 0.11.5).
+
+### Finding the function
+
+The function lives in the loader `mxb_tracktalk.dlo`, so it stays valid while the core is swapped. Look it up with
+`GetModuleHandleA` – never `LoadLibrary` it yourself. The game loads plugins in its own order, so if TrackTalk is not
+there yet, simply try again later (for example once per second, or at `EventInit`).
+
+```cpp
+#include <windows.h>
+#include "tracktalk_api.h"
+
+static TrackTalk_State_t TrackTalk() {
+    static TrackTalk_State_t fn = nullptr;
+    static ULONGLONG nextTry = 0;
+    if (!fn && GetTickCount64() >= nextTry) {
+        nextTry = GetTickCount64() + 1000;
+        if (HMODULE m = GetModuleHandleA("mxb_tracktalk.dlo"))
+            fn = (TrackTalk_State_t)GetProcAddress(m, "TrackTalk_State");
+    }
+    return fn;   // nullptr: TrackTalk not installed / not loaded (yet)
+}
+```
+
+### Calling it
+
+```cpp
+int TrackTalk_State(char* buf, int size);
+```
+
+- Writes the state as **UTF-8 JSON, 0-terminated** into `buf` and returns its length.
+- If `buf` is too small it returns **minus the number of bytes needed** (including the 0) and writes nothing – grow the
+  buffer and call again. 8 KB is plenty for a full server.
+- It only copies the current state: cheap enough to call once per frame (the values change about ten times a second).
+- While a core swap is in progress (a fraction of a second, only in the menus) it answers with `"conn":"off"` and no riders.
+
+```cpp
+std::string ReadTrackTalk() {
+    TrackTalk_State_t fn = TrackTalk();
+    if (!fn) return "";
+    std::string buf(8192, '\0');
+    int n = fn(&buf[0], (int)buf.size());
+    if (n < 0) { buf.assign(-n, '\0'); n = fn(&buf[0], (int)buf.size()); }
+    if (n < 0) return "";
+    buf.resize(n);
+    return buf;
+}
+```
+
+### The JSON
+
+```json
+{
+  "api": 1,
+  "version": "1.0.0",
+  "enabled": true,
+  "conn": "connected",
+  "me": { "num": 12, "talking": false, "micOff": false, "muteAll": false, "range": 50 },
+  "riders": [
+    { "num": 7,  "name": "Rider A", "status": "voice",  "talking": true,  "range": 50 },
+    { "num": 23, "name": "Rider B", "status": "micOff", "talking": false, "range": 30 },
+    { "num": 41, "name": "",        "status": "noLink", "talking": false, "range": 0 }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `api` | Format version (1). New fields may be added later; existing ones keep their meaning. |
+| `version` | TrackTalk's version. |
+| `enabled` | Voice chat switched on in TrackTalk's settings. |
+| `conn` | `"off"` (disabled or not on a multiplayer server), `"connecting"`, `"connected"` (in the server's voice room). |
+| `me.num` | Your race number (0 = not known yet). |
+| `me.talking` | You are sending right now (push to talk held / voice activation open / always on). |
+| `me.micOff` | Your microphone is off ("Listen only" or voice chat disabled). |
+| `me.muteAll` | You muted everybody. |
+| `me.range` | Your range in metres: riders further away are not heard by you. |
+| `riders` | Everybody **else** in the voice room (empty unless `conn` is `"connected"`). Riders without TrackTalk are not listed. |
+| `riders[].num` | Race number – match it with the game's rider data (`RaceAddEntry`, `RaceClassification`, `RaceTrackPosition`). |
+| `riders[].name` | The name TrackTalk knows (`""` if none). |
+| `riders[].status` | `"voice"` (connected, microphone on), `"micOff"` (connected, listening only), `"noLink"` (in the room, no direct connection yet). |
+| `riders[].talking` | You hear this rider talking right now (within your range and not muted by you). |
+| `riders[].range` | This rider's range in metres – how far **he** hears (0 = not known yet, e.g. an older TrackTalk on his side). |
+
+### Drawing ranges on a map
+
+Ranges are **hearing** radii. With the positions you already get from the game (`RaceTrackPosition`):
+
+- A circle around **you** with `me.range`: everybody inside it can be heard by you.
+- A circle around a rider with his `range`: everybody inside it can be heard by **him**. So *he hears you* when your
+  distance to him is at most his `range`.
+- `talking` is a good trigger for highlighting a rider (for example a pulsing ring), `status` for an icon
+  (`micOff` = muted microphone, `noLink` = not connected).
+
+Example: whether rider `r` can hear you (x / z from `RaceTrackPosition`, metres; y is up):
+
+```cpp
+bool HearsMe(const Pos& me, const Pos& r, int rRange) {
+    const float dx = r.x - me.x, dy = r.y - me.y, dz = r.z - me.z;
+    return rRange > 0 && dx * dx + dy * dy + dz * dz <= (float)rRange * rRange;
+}
+```
+
+### The header
+
+`tracktalk_api.h` – copy it into your project:
+
+```cpp
+/* MXB TrackTalk - read-only API for other MX Bikes plugins (api 1, TrackTalk 0.3.1+)
+ *   TrackTalk_State_t fn = (TrackTalk_State_t)GetProcAddress(GetModuleHandleA("mxb_tracktalk.dlo"), "TrackTalk_State");
+ *   int n = fn(buf, size);   // n > 0: 0-terminated UTF-8 JSON in buf; n < 0: too small, -n bytes needed
+ */
+#pragma once
+#ifdef __cplusplus
+extern "C" {
+#endif
+typedef int (*TrackTalk_State_t)(char* buf, int size);
+#ifdef __cplusplus
+}
+#endif
+```
+
+Questions, ideas or more fields you need: write to us on [mxb-mods.com](https://mxb-mods.com/) – the API grows with what
+plugin authors use.

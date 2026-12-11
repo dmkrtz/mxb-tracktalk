@@ -1,0 +1,11 @@
+# MXB TrackTalk repository
+/server/node_modules/
+*.log
+*.exe
+*.bak
+*.old
+.env
+*.key
+# machine-specific paths of the signalling service
+/server/local.settings.json
+/server/*.log
