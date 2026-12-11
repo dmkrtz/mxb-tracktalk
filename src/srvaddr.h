@@ -80,15 +80,24 @@ static bool PublicIp(uint32_t nip, uint16_t port) {
         (a0 == 169 && a1 == 254) || (a0 == 100 && a1 >= 64 && a1 < 128)) return false;
     return port != 53 && port != 54200;   // (DNS, the master server)
 }
+// a server in the own network (no public address will come: the room is found by the server name at once)
+static volatile bool s_lan = false;
+static bool Lan() { return s_lan; }
 // every 5 s while in an event: the public destination with the most packets (at least 5 in 5 s) = the server; "" = not known (yet)
 static std::string Current(bool inEvent) {
     static LONG prev[32] = {}; static ULONGLONG next = 0; static std::string srv; static bool had = false;
     const ULONGLONG now = GetTickCount64();
-    if (InterlockedExchange(&s_reset, 0) || inEvent != had) { had = inEvent; memset(prev, 0, sizeof prev); next = now + 5000; srv.clear(); return srv; }
+    if (InterlockedExchange(&s_reset, 0) || inEvent != had) { had = inEvent; memset(prev, 0, sizeof prev); next = now + 5000; srv.clear(); s_lan = false; return srv; }
     if (!inEvent || now < next) return srv;
     next = now + 5000;
     const LONG n = s_nDest < 32 ? s_nDest : 32; LONG best = 0; int bi = -1;
-    for (int i = 0; i < n; i++) { const LONG c = s_dest[i].n, d = c - prev[i]; prev[i] = c; if (PublicIp(s_dest[i].ip, s_dest[i].port) && d > best) { best = d; bi = i; } }
+    LONG bestLan = 0;
+    for (int i = 0; i < n; i++) {
+        const LONG c = s_dest[i].n, d = c - prev[i]; prev[i] = c;
+        if (PublicIp(s_dest[i].ip, s_dest[i].port)) { if (d > best) { best = d; bi = i; } }
+        else if (s_dest[i].port != 53 && s_dest[i].port != 54200 && d > bestLan) bestLan = d;
+    }
+    if (bi < 0 && bestLan >= 5 && !s_lan) { s_lan = true; Log("server address: a server in the own network - the room by the server name"); }
     if (bi >= 0 && best >= 5) {
         const unsigned char* b = (const unsigned char*)&s_dest[bi].ip; char t[32];
         snprintf(t, sizeof t, "%u.%u.%u.%u:%u", b[0], b[1], b[2], b[3], (unsigned)s_dest[bi].port);
