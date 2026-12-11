@@ -9,7 +9,7 @@
 //   client -> {"type":"refresh","token"}         (a newer token of the same room/rider; keeps the connection valid)
 //   client -> {"type":"signal","to":num,"data"}  server -> to that peer {"type":"signal","from":num,"data"}
 //   client -> {"type":"leave"}                   server -> others {"type":"peer-join","num"} / {"type":"peer-leave","num"}
-//   client -> {"type":"stat","ver","name","mic","mode","range","links":[num],"near":[num]}   every ~10 s, kept for the admin view
+//   client -> {"type":"stat","ver","name","mic","mode","range","links":[num]}   every ~10 s, kept for the admin view
 // Admin view (see who is connected where, for debugging - never any sound, it does not pass here):
 //   https://voice.mxb-mods.com/ (password login, scrypt hash from VOICE_ADMIN_HASH - set by the operator; session cookie,
 //   login attempts limited) and http://127.0.0.1:8792/ (localhost only,
@@ -114,7 +114,7 @@ function onMessage(c, text) {
   if (m.type === "stat") {   // (admin view only - kept as plain, length-limited values)
     const nums = (a) => Array.isArray(a) ? a.filter(Number.isInteger).slice(0, 64) : [];
     c.stat = { at: Date.now(), ver: String(m.ver || "").slice(0, 16), name: String(m.name || "").slice(0, 64), mic: !!m.mic, tx: !!m.tx,
-               mode: Number.isInteger(m.mode) ? m.mode : -1, range: Number.isFinite(m.range) ? m.range : 0, links: nums(m.links), near: nums(m.near) };
+               mode: Number.isInteger(m.mode) ? m.mode : -1, range: Number.isFinite(m.range) ? m.range : 0, links: nums(m.links) };
     return;
   }
 }
@@ -265,8 +265,8 @@ const ago=t=>{const s=Math.round((Date.now()-t)/1000);return s<60?s+" s":s<3600?
 const MODE=["push to talk","voice activation","always on","listen only"];
 async function tick(){try{const j=await (await fetch("state?n="+crypto.randomUUID(),{cache:"no-store",credentials:"same-origin"})).json();
 document.getElementById("t").textContent=j.rooms.length+" room(s), "+j.rooms.reduce((a,r)=>a+r.riders.length,0)+" rider(s) - "+new Date(j.now).toLocaleTimeString();
-document.getElementById("r").innerHTML=j.rooms.map(r=>'<h2>'+esc(r.server?r.server.name:"(unknown server)")+' <small>'+esc(r.room)+(r.server&&r.server.track?" - "+esc(r.server.track):"")+'</small></h2><div class=box><table><tr><th>#</th><th>Rider</th><th>Steam ID</th><th>Plugin</th><th>Microphone</th><th>Sending</th><th>Range</th><th>WebRTC</th><th>In range</th><th>Since</th><th>Status</th></tr>'+
-r.riders.map(p=>{const s=p.stat;return '<tr><td>'+p.num+'</td><td>'+esc(s?s.name:"")+'</td><td class=dim>'+esc(p.guid)+'</td><td>'+esc(s?s.ver:"?")+'</td><td class='+(s&&s.mic?"ok":"off")+'>'+(s?(s.mic?"on":"off")+" <small>"+(MODE[s.mode]||"")+"</small>":"?")+'</td><td class='+(s&&s.tx?"ok":"dim")+'>'+(s?(s.tx?"&#9679; sending":"-"):"")+'</td><td>'+(s?s.range+" m":"")+'</td><td>'+(s?s.links.length+"/"+(r.riders.length-1)+" <small>"+s.links.map(n=>"#"+n).join(" ")+"</small>":"")+'</td><td>'+(s?s.near.map(n=>"#"+n).join(" "):"")+'</td><td>'+ago(p.since)+'</td><td class=dim>'+(s?"status "+ago(s.at)+" ago":"no status yet")+'</td></tr>'}).join("")+'</table></div>').join("")||'<div class=box class=dim>Nobody in voice right now.</div>';
+document.getElementById("r").innerHTML=j.rooms.map(r=>'<h2>'+esc(r.server?r.server.name:"(unknown server)")+' <small>'+esc(r.room)+(r.server&&r.server.track?" - "+esc(r.server.track):"")+'</small></h2><div class=box><table><tr><th>#</th><th>Rider</th><th>Steam ID</th><th>Plugin</th><th>Microphone</th><th>Sending</th><th>Range</th><th>WebRTC</th><th>Since</th><th>Status</th></tr>'+
+r.riders.map(p=>{const s=p.stat;return '<tr><td>'+p.num+'</td><td>'+esc(s?s.name:"")+'</td><td class=dim>'+esc(p.guid)+'</td><td>'+esc(s?s.ver:"?")+'</td><td class='+(s&&s.mic?"ok":"off")+'>'+(s?(s.mic?"on":"off")+" <small>"+(MODE[s.mode]||"")+"</small>":"?")+'</td><td class='+(s&&s.tx?"ok":"dim")+'>'+(s?(s.tx?"&#9679; sending":"-"):"")+'</td><td>'+(s?s.range+" m":"")+'</td><td>'+(s?s.links.length+"/"+(r.riders.length-1)+" <small>"+s.links.map(n=>"#"+n).join(" ")+"</small>":"")+</td><td>'+ago(p.since)+'</td><td class=dim>'+(s?"status "+ago(s.at)+" ago":"no status yet")+'</td></tr>'}).join("")+'</table></div>').join("")||'<div class=box class=dim>Nobody in voice right now.</div>';
 document.getElementById("e").innerHTML='<tr><th>Time</th><th>Server</th><th>#</th><th>Event</th><th></th></tr>'+j.events.map(e=>'<tr><td>'+new Date(e.t).toLocaleTimeString()+'</td><td class=dim>'+esc(e.room)+'</td><td>'+(e.num>0?e.num:"")+'</td><td class='+(e.ev==="join"?"ok":e.ev==="refused"?"off":"")+'>'+e.ev+'</td><td class=dim>'+esc(e.info)+'</td></tr>').join("");
 }catch(e){document.getElementById("t").textContent="(no answer)"}}
 tick();setInterval(tick,2000);
