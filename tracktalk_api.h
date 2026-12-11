@@ -22,7 +22,7 @@
  *     "me": {
  *       "num": 12,                    // your race number (0 = unknown yet)
  *       "talking": false,             // you are sending right now (push to talk held / voice activation open / always on)
- *       "micOff": false,              // your microphone is off (TrackTalk mode "Listen only" or voice chat disabled)
+ *       "micOff": false,              // your microphone is off ("Listen only", muted with Ctrl+M, or voice chat disabled)
  *       "muteAll": false,             // you muted everybody
  *       "range": 50                   // your range in metres: how far your voice goes - riders further away do not hear you
  *     },

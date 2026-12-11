@@ -29,7 +29,7 @@
 #include "WebView2.h"
 #include "mxbui_plugin_api.h"
 
-#define PV_VERSION "1.0.3"
+#define PV_VERSION "1.0.4"
 #define PV_VERSION_W L"1.0.0"
 
 // ---------------------------------------------------------------- paths, log
@@ -56,6 +56,8 @@ static std::string Esc(const std::string& s) { std::string o; for (char c : s) {
 struct Cfg {
     int enabled = 1, volume = 100, mic = 100, range = 50, mode = 0, ptt = 'P', muteAll = 0, vad = 50;   // (P and I: free in the game's default controls - V changes the view, F7 shows telemetry)
     int pttPad = 0;                        // push to talk on a controller button instead (XInput button bit, 0 = none)
+    int micMuted = 0, muteKey = 'M', muteMods = 1, mutePad = 0;
+    int filter = 1, echo = 1, agc = 1;     // microphone filters: noise 0 off / 1 normal / 2 strong (+ voice band only), echo cancellation, automatic gain   // own microphone muted (stays until pressed again); the key: Ctrl+M (mods 1 Ctrl, 2 Shift, 4 Alt) or a pad button
     int overlay = 0, overlayKey = 'I';     // card: 0 auto, 1 always, 2 off (the key still opens it)
     int list = 1, listCorner = 0, listSize = 100;   // voice list (who you hear, who speaks, your microphone): on, corner 0 top left / 1 top right / 2 bottom left / 3 bottom right, size %
     std::string micDevice;                 // microphone by its name ("" = the Windows default) - names stay the same across restarts, ids may not
@@ -63,6 +65,7 @@ struct Cfg {
     std::string api = "servers.mxb-mods.com";              // the room token without MXB-UI (POST /api/voice/join, https)
 };
 static Cfg g_cfg; static std::mutex g_cfgMx; static std::atomic<int> g_cfgVer{1};
+static std::atomic<bool> g_loop{false};   // "Hear yourself" (settings page only - not saved)
 static int IniInt(const char* k, int d) { return (int)GetPrivateProfileIntA("voice", k, d, g_ini.c_str()); }
 static void IniSet(const char* k, int v) { WritePrivateProfileStringA("voice", k, std::to_string(v).c_str(), g_ini.c_str()); }
 static void LoadCfg() {
@@ -70,6 +73,8 @@ static void LoadCfg() {
     g_cfg.enabled = IniInt("enabled", d.enabled); g_cfg.volume = IniInt("volume", d.volume); g_cfg.mic = IniInt("mic", d.mic);
     g_cfg.range = std::clamp(IniInt("range", d.range), 10, 100); g_cfg.mode = IniInt("mode", d.mode); g_cfg.ptt = IniInt("ptt_key", d.ptt); g_cfg.pttPad = IniInt("ptt_pad", 0);
     g_cfg.muteAll = IniInt("mute_all", d.muteAll); g_cfg.vad = IniInt("vad", d.vad);
+    g_cfg.filter = std::clamp(IniInt("filter", d.filter), 0, 2); g_cfg.echo = IniInt("echo", d.echo) ? 1 : 0; g_cfg.agc = IniInt("agc", d.agc) ? 1 : 0;
+    g_cfg.micMuted = IniInt("mic_muted", 0) ? 1 : 0; g_cfg.muteKey = IniInt("mute_key", d.muteKey); g_cfg.muteMods = IniInt("mute_mods", d.muteMods) & 7; g_cfg.mutePad = IniInt("mute_pad", 0);
     g_cfg.overlay = std::clamp(IniInt("card", d.overlay), 0, 2); g_cfg.overlayKey = IniInt("card_key", d.overlayKey);
     g_cfg.list = IniInt("list", d.list) ? 1 : 0; g_cfg.listCorner = std::clamp(IniInt("list_corner", d.listCorner), 0, 3); g_cfg.listSize = std::clamp(IniInt("list_size", d.listSize), 50, 200);
     char b[512] = {}; GetPrivateProfileStringA("voice", "server", d.server.c_str(), b, sizeof b, g_ini.c_str()); g_cfg.server = b;
@@ -88,7 +93,10 @@ static void WriteDefaults() {
           "; card (the TrackTalk panel while riding): 0 auto (on changes / talking), 1 always, 2 off. card_key: opens / closes it (73 = I),\n"
           ";   while it is open + and - change the range.\n"
           "; list: the voice list (who you hear, who speaks, your microphone) 1 on / 0 off; list_corner: 0 top left, 1 top right,\n"
-          ";   2 bottom left, 3 bottom right; list_size: 50-200 %.\n[voice]\n", f);
+          ";   2 bottom left, 3 bottom right; list_size: 50-200 %.\n"
+          "; mute_key / mute_mods: mutes / unmutes your microphone at once (77 = M, mods 1 = Ctrl, 2 = Shift, 4 = Alt: Ctrl+M);\n"
+          ";   mute_pad: a controller button instead (see ptt_pad); mic_muted: 1 = muted now.\n"
+          "; filter: noise filter 0 off, 1 normal, 2 strong (also only the voice band); echo / agc: echo cancellation / automatic gain 1 on, 0 off.\n[voice]\n", f);
     Cfg d; fprintf(f, "enabled=%d\nvolume=%d\nmic=%d\nrange=%d\nmode=%d\nptt_key=%d\nmute_all=%d\nvad=%d\ncard=%d\ncard_key=%d\nlist=%d\nlist_corner=%d\nlist_size=%d\n", d.enabled, d.volume, d.mic, d.range, d.mode, d.ptt, d.muteAll, d.vad, d.overlay, d.overlayKey, d.list, d.listCorner, d.listSize);
     fclose(f);
 }
@@ -110,6 +118,10 @@ static std::string KeyName(int vk) {
     return vk ? "Key " + std::to_string(vk) : "-";
 }
 
+static std::string MuteName(const Cfg& c) {
+    if (c.mutePad) { for (auto& p : kPad) if (p.bit == c.mutePad) return std::string("Pad ") + p.name; return "Pad"; }
+    return std::string(c.muteMods & 1 ? "Ctrl+" : "") + (c.muteMods & 2 ? "Shift+" : "") + (c.muteMods & 4 ? "Alt+" : "") + KeyName(c.muteKey);
+}
 static std::string PttName(const Cfg& c) { if (c.pttPad) { for (auto& p : kPad) if (p.bit == c.pttPad) return std::string("Pad ") + p.name; return "Pad"; } return KeyName(c.ptt); }
 // XInput (push to talk on a controller): loaded at the first use; a slot without a pad is asked again only every 2 s
 typedef struct { WORD wButtons; BYTE bLT, bRT; SHORT lx, ly, rx, ry; } XPad;
@@ -218,6 +230,19 @@ static std::string Describe() {
     j += "{\"type\":\"heading\",\"label\":\"Controls\"},";
     j += "{\"type\":\"key\",\"id\":\"ptt_key\",\"label\":\"Push to talk\",\"text\":\"" + Esc(PttName(c)) + "\",\"vk\":" + std::to_string(c.pttPad ? 0 : c.ptt) +
          ",\"pad\":\"" + PadIcon(c.pttPad) + "\",\"enabled\":" + (on && c.mode == 0 ? "true" : "false") + ",\"tooltip\":\"A key or a controller button\"},";
+    j += std::string("{\"type\":\"toggle\",\"id\":\"mic_muted\",\"label\":\"Microphone muted\",\"value\":") + (c.micMuted ? "true" : "false") + ",\"enabled\":" + (on && c.mode != 3 ? "true" : "false") +
+         ",\"tooltip\":\"Nobody hears you until you switch it on again - also with the key below\"},";
+    j += "{\"type\":\"key\",\"id\":\"mute_key\",\"label\":\"Mute / unmute\",\"text\":\"" + Esc(MuteName(c)) + "\",\"vk\":0,\"pad\":\"" + PadIcon(c.mutePad) +
+         "\",\"enabled\":" + (on ? "true" : "false") + ",\"tooltip\":\"A key with Ctrl / Shift / Alt (Ctrl+M) or a controller button - works everywhere in the game\"},";
+    j += "{\"type\":\"heading\",\"label\":\"Filters\"},";
+    j += "{\"type\":\"choice\",\"id\":\"filter\",\"label\":\"Noise filter\",\"value\":" + std::to_string(c.filter) + ",\"options\":[\"Off\",\"Normal\",\"Strong\"],\"enabled\":" + (on && c.mode != 3 ? "true" : "false") +
+         ",\"tooltip\":\"Normal: background noise is suppressed. Strong: also only the voice band goes out (no rumble, wind or hiss). Try it with Hear yourself\"},";
+    j += std::string("{\"type\":\"toggle\",\"id\":\"echo\",\"label\":\"Echo cancellation\",\"value\":") + (c.echo ? "true" : "false") + ",\"enabled\":" + (on && c.mode != 3 ? "true" : "false") +
+         ",\"tooltip\":\"Keeps the others' voices from your speakers out of your microphone. Off only with headphones\"},";
+    j += std::string("{\"type\":\"toggle\",\"id\":\"agc\",\"label\":\"Automatic gain\",\"value\":") + (c.agc ? "true" : "false") + ",\"enabled\":" + (on && c.mode != 3 ? "true" : "false") +
+         ",\"tooltip\":\"Evens out quiet and loud speaking. Off: your microphone volume alone decides\"},";
+    j += std::string("{\"type\":\"toggle\",\"id\":\"loop\",\"label\":\"Hear yourself (test)\",\"value\":") + (g_loop ? "true" : "false") + ",\"enabled\":" + (on && c.mode != 3 ? "true" : "false") +
+         ",\"tooltip\":\"You hear what the others would hear - with the filters, the level and the voice activation / push to talk. Use headphones. Switches off when you leave this page\"},";
     j += "{\"type\":\"heading\",\"label\":\"Level\"},";
     j += num("mic", "Microphone volume", c.mic, 0, 200, 5, std::to_string(c.mic) + " %", on && c.mode != 3, "How loud the others hear you") + ",";
     {   // live preview: the microphone level on the same scale as the voice activation level (measured while this page is open)
@@ -283,6 +308,11 @@ static void OnUiEvent(int, const char* ev, void*) {
             else if (id == "vad") set(g_cfg.vad, "vad", std::clamp(v, 0, 100));
             else if (id == "mode") set(g_cfg.mode, "mode", std::clamp(v, 0, 3));
             else if (id == "mute_all") set(g_cfg.muteAll, "mute_all", v ? 1 : 0);
+            else if (id == "filter") set(g_cfg.filter, "filter", std::clamp(v, 0, 2));
+            else if (id == "echo") set(g_cfg.echo, "echo", v ? 1 : 0);
+            else if (id == "agc") set(g_cfg.agc, "agc", v ? 1 : 0);
+            else if (id == "loop") { g_loop = v != 0; Log("hear yourself %s", v ? "on" : "off"); }
+            else if (id == "mic_muted") { set(g_cfg.micMuted, "mic_muted", v ? 1 : 0); Log("microphone %s (settings)", v ? "muted" : "on"); }
             else if (id == "card") set(g_cfg.overlay, "card", std::clamp(v, 0, 2));
             else if (id == "mic_device") {   // index 0 = Windows default, then the devices the engine reported
                 std::vector<std::string> devs; { std::lock_guard<std::mutex> g(g_devMx); devs = g_devices; }
@@ -301,6 +331,11 @@ static void OnUiEvent(int, const char* ev, void*) {
             const int vk = JInt(ev, "vk", 0), pb = JInt(ev, "padbit", 0);
             if (pb > 0 && pb < 65536) set(g_cfg.pttPad, "ptt_pad", pb);
             else if (vk > 0 && vk < 256) { set(g_cfg.ptt, "ptt_key", vk); set(g_cfg.pttPad, "ptt_pad", 0); }
+        }
+        else if (type == "bind" && id == "mute_key") {
+            const int vk = JInt(ev, "vk", 0), pb = JInt(ev, "padbit", 0), md = JInt(ev, "mods", 0) & 7;
+            if (pb > 0 && pb < 65536) set(g_cfg.mutePad, "mute_pad", pb);
+            else if (vk > 0 && vk < 256) { set(g_cfg.muteKey, "mute_key", vk); set(g_cfg.muteMods, "mute_mods", md); set(g_cfg.mutePad, "mute_pad", 0); }
         }
         else if (type == "bind" && id == "card_key") { const int vk = JInt(ev, "vk", 0); if (vk > 0 && vk < 256) set(g_cfg.overlayKey, "card_key", vk); }
     }
@@ -529,14 +564,15 @@ static void Tick() {
         const int now3 = (t && GetTickCount64() - t < 1000 ? 1 : 0) | (g_inEvent ? 2 : 0) | (info.empty() ? 0 : 4);
         if (now3 != was) { was = now3; Log("diag: telemetry %s, event %s, room token %s, own race number %d", now3 & 1 ? "running" : "stopped", now3 & 2 ? "yes" : "no", now3 & 4 ? "yes" : "no", (int)g_ownNum); }
     }
+    if (g_loop && !(g_ui && g_uiH > 0 && g_ui->IsShown(g_uiH))) { g_loop = false; Log("hear yourself off (the settings page was closed)"); }
     std::string vols;   // volume per rider, by race number on this server: {"57":40,...}
     {
         std::map<std::string, int> rv; { std::lock_guard<std::mutex> g(g_cfgMx); rv = g_riderVol; }
         if (!rv.empty()) { std::lock_guard<std::mutex> g(g_meMx); for (auto& kv : g_names) { auto v = rv.find(kv.second); if (v != rv.end()) vols += (vols.empty() ? "\"" : ",\"") + std::to_string(kv.first) + "\":" + std::to_string(v->second); } }
     }
     std::string j = "{\"type\":\"tick\",\"cfg\":{\"enabled\":" + std::to_string(c.enabled) + ",\"volume\":" + std::to_string(c.volume) + ",\"mic\":" + std::to_string(c.mic) +
-                    ",\"range\":" + std::to_string(c.range) + ",\"mode\":" + std::to_string(c.mode) + ",\"muteAll\":" + std::to_string(c.muteAll) + ",\"vad\":" + std::to_string(c.vad) +
-                    ",\"server\":\"" + Esc(c.server) + "\",\"micDevice\":\"" + Esc(c.micDevice) + "\",\"vols\":{" + vols + "}},\"me\":{\"ver\":\"" PV_VERSION "\",\"name\":\"" + Esc(OwnName()) + "\"},\"preview\":" + (g_ui && g_uiH > 0 && g_ui->IsShown(g_uiH) ? "true" : "false") + ",\"ptt\":" + (ptt ? "true" : "false") + ",\"inEvent\":" + (g_inEvent ? "true" : "false") + ",\"room\":" + (info.empty() ? "null" : info) + ",\"pos\":[";
+                    ",\"range\":" + std::to_string(c.range) + ",\"mode\":" + std::to_string(c.mode) + ",\"muteAll\":" + std::to_string(c.muteAll) + ",\"muted\":" + std::to_string(c.micMuted) + ",\"filter\":" + std::to_string(c.filter) + ",\"echo\":" + std::to_string(c.echo) + ",\"agc\":" + std::to_string(c.agc) + ",\"vad\":" + std::to_string(c.vad) +
+                    ",\"server\":\"" + Esc(c.server) + "\",\"micDevice\":\"" + Esc(c.micDevice) + "\",\"vols\":{" + vols + "}},\"me\":{\"ver\":\"" PV_VERSION "\",\"name\":\"" + Esc(OwnName()) + "\"},\"preview\":" + (g_ui && g_uiH > 0 && g_ui->IsShown(g_uiH) ? "true" : "false") + ",\"loop\":" + (g_loop ? "true" : "false") + ",\"ptt\":" + (ptt ? "true" : "false") + ",\"inEvent\":" + (g_inEvent ? "true" : "false") + ",\"room\":" + (info.empty() ? "null" : info) + ",\"pos\":[";
     { std::lock_guard<std::mutex> g(g_posMx); char b[160]; bool f = true;
       for (const Pos& p : g_pos) { snprintf(b, sizeof b, "%s[%d,%.2f,%.2f,%.2f,%.1f]", f ? "" : ",", p.num, p.x, p.y, p.z, p.yaw); j += b; f = false; } }
     j += "]}";
@@ -708,7 +744,7 @@ extern "C" __declspec(dllexport) int TrackTalk_State(char* buf, int size) {
     static const char* kConn[] = { "off", "connecting", "connected" };
     std::string j = std::string("{\"api\":1,\"version\":\"" PV_VERSION "\",\"enabled\":") + (c.enabled ? "true" : "false") +
         ",\"conn\":\"" + kConn[std::clamp(conn, 0, 2)] + "\",\"me\":{\"num\":" + std::to_string(g_ownNum > 0 ? (int)g_ownNum : 0) +
-        ",\"talking\":" + (conn == 2 && g_apiTalking ? "true" : "false") + ",\"micOff\":" + (!c.enabled || c.mode == 3 ? "true" : "false") +
+        ",\"talking\":" + (conn == 2 && g_apiTalking ? "true" : "false") + ",\"micOff\":" + (!c.enabled || c.mode == 3 || c.micMuted ? "true" : "false") +
         ",\"muteAll\":" + (c.muteAll ? "true" : "false") + ",\"range\":" + std::to_string(c.range) + "},\"riders\":[";
     static const char* kStatus[] = { "none", "voice", "micOff", "noLink" };
     bool first = true;
