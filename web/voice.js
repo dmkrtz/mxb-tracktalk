@@ -238,14 +238,36 @@
       .then(function () { send({ type: "signal", to: num, data: { sdp: safeSdp(p.pc.localDescription) } }); })
       .catch(function (e) { log("offer to #" + num + ": " + e); });
   }
-  // a short status for the voice service's admin view (who is connected where - for debugging; never any sound): every 10 s
-  // or when it changes
-  var statLast = "", statAt = 0;
+  // a short, anonymous status for the voice service's statistics (no name, no Steam ID, no race numbers; never any sound):
+  // plugin version, settings, how many links work and how good they are - every 10 s or when it changes
+  var statLast = "", statAt = 0, quality = { rtt: 0, loss: 0, relay: 0 }, qualityAt = 0;
+  function sampleQuality() {   // round trip time and packet loss over all working links (WebRTC statistics), every 10 s
+    if (Date.now() - qualityAt < 10000) return; qualityAt = Date.now();
+    var list = Object.keys(peers).map(function (k) { return peers[k]; }).filter(function (p) { return p.connected && p.pc && p.pc.getStats; });
+    var rtt = [], lost = 0, got = 0, relay = 0;
+    Promise.all(list.map(function (p) {
+      return p.pc.getStats().then(function (r) {
+        var pair = null, cands = {};
+        r.forEach(function (s) {
+          if (s.type === "candidate-pair" && s.nominated && s.state === "succeeded") pair = s;
+          if (s.type === "local-candidate" || s.type === "remote-candidate") cands[s.id] = s;
+          if (s.type === "inbound-rtp" && s.kind === "audio") { lost += Math.max(0, s.packetsLost || 0); got += s.packetsReceived || 0; }
+        });
+        if (pair && pair.currentRoundTripTime != null) rtt.push(pair.currentRoundTripTime * 1000);
+        var lc = pair && cands[pair.localCandidateId], rc = pair && cands[pair.remoteCandidateId];
+        if ((lc && lc.candidateType === "relay") || (rc && rc.candidateType === "relay")) relay++;
+      }).catch(function () {});
+    })).then(function () {
+      quality = { rtt: rtt.length ? Math.round(rtt.reduce(function (a, b) { return a + b; }, 0) / rtt.length) : 0,
+                  loss: got + lost ? Math.round(1000 * lost / (got + lost)) / 10 : 0, relay: relay };
+    });
+  }
   function stat(t, cfg) {
     if (!joined) return;
-    var links = Object.keys(peers).filter(function (k) { return peers[k].connected; }).map(Number);
-    var m = { type: "stat", ver: (t.me && t.me.ver) || "", name: (t.me && t.me.name) || "", mic: !!myMic, tx: !!(micTrack && micTrack.enabled), mode: cfg.mode | 0, range: cfg.range | 0,
-              links: links }, j = JSON.stringify(m);
+    sampleQuality();
+    var links = Object.keys(peers).filter(function (k) { return peers[k].connected; }).length;
+    var m = { type: "stat", ver: (t.me && t.me.ver) || "", mic: !!myMic, tx: !!(micTrack && micTrack.enabled), mode: cfg.mode | 0, range: cfg.range | 0,
+              links: links, rtt: quality.rtt, loss: quality.loss, relay: quality.relay, filter: cfg.filter | 0 }, j = JSON.stringify(m);
     if ((j !== statLast && Date.now() - statAt >= 1000) || Date.now() - statAt > 10000) { statLast = j; statAt = Date.now(); send(m); }   // (at most once a second)
   }
   // our microphone state to the peers (signalling relay, {st:{mic}}): their voice list shows "microphone off"
@@ -434,7 +456,7 @@
     var talking = micTrack && micTrack.enabled;
     myMic = !!cfg.enabled && cfg.mode !== 3 && !cfg.muted && !!micStream; myRange = +cfg.range || 0; sendState();   // (muted: the others see "microphone off")
     stat(t, cfg);
-    status(micError && micError !== "pending" ? micError : !joined ? "Connecting to the voice service ..." : cfg.muted && cfg.mode !== 3 ? "Microphone muted" : talking ? "Talking" : "Connected");
+    status(micError && micError !== "pending" ? micError : !joined ? "Connecting to the voice service ..." : cfg.away && cfg.mode !== 3 ? "Microphone paused - the game is not in front" : cfg.muted && cfg.mode !== 3 ? "Microphone muted" : talking ? "Talking" : "Connected");
     hud(joined ? 2 : 1, talking);
     diag(t, cfg);
     if (joined && me > 0 && Date.now() - meAt > 5000) { meAt = Date.now(); post({ type: "me", num: me }); }   // (the plugin: own race number - again after a new event)
