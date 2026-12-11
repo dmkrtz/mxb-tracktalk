@@ -29,7 +29,7 @@
 #include "WebView2.h"
 #include "mxbui_plugin_api.h"
 
-#define PV_VERSION "1.0.1"
+#define PV_VERSION "1.0.2"
 #define PV_VERSION_W L"1.0.0"
 
 // ---------------------------------------------------------------- paths, log
@@ -460,6 +460,11 @@ struct MsgRecv : Handler<ICoreWebView2WebMessageReceivedEventHandler> {
             std::lock_guard<std::mutex> g(g_hudMx); g_hud = h;
         }
         else if (JStr(m.c_str(), "type") == "log") Log("page: %s", JStr(m.c_str(), "text").c_str());
+        else if (JStr(m.c_str(), "type") == "me") {   // the own race number from the voice service (signed in the room token): when the own
+            // bike was not found by its position (a rider with a broken position on the server, ghosting) - the TAB map's ring needs it
+            const int n = JInt(m.c_str(), "num", 0);
+            if (n > 0 && n < 100000 && g_ownNum != n) { if (g_ownNum <= 0) { g_ownNum = n; Log("own race number %d (from the voice service)", n); } else Log("voice service says race number %d, the position says %d - kept %d", n, (int)g_ownNum, (int)g_ownNum); }
+        }
         return S_OK;
     }
 };

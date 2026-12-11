@@ -167,7 +167,7 @@
   var inRoom = {};   // riders in the same voice room (from the service) - with or without a working WebRTC link
   function onSignal(m) {
     if (m.type === "welcome") { if (Array.isArray(m.ice) && m.ice.length) { ICE = m.ice; log("ice: " + m.ice.length + " server group(s)" + (m.ice.some(function (x) { return x.username; }) ? " incl. TURN" : "")); }
-      joined = true; me = m.you; inRoom = {}; (m.peers || []).forEach(function (n) { inRoom[n] = 1; call(n); }); }
+      joined = true; me = m.you; inRoom = {}; post({ type: "me", num: me }); (m.peers || []).forEach(function (n) { inRoom[n] = 1; call(n); }); }
     else if (m.type === "peer-join") { inRoom[m.num] = 1; /* they call us */ }
     else if (m.type === "peer-leave") { delete inRoom[m.num]; closePeer(m.num); }
     else if (m.type === "signal") onPeerSignal(m.from, m.data || {});
@@ -402,7 +402,9 @@
     status(micError && micError !== "pending" ? micError : !joined ? "Connecting to the voice service ..." : talking ? "Talking" : "Connected");
     hud(joined ? 2 : 1, talking);
     diag(t, cfg);
+    if (joined && me > 0 && Date.now() - meAt > 5000) { meAt = Date.now(); post({ type: "me", num: me }); }   // (the plugin: own race number - again after a new event)
   }
+  var meAt = 0;
   // ---------------------------------------------------------------- diagnosis (tracktalk.log): every change of the state that decides
   // whether you are heard / hear others - room, connection, microphone, own position, per rider: link, heard, sending to him. The voice
   // activation is summed up every 10 s (how often it opened, how long it was open). No sound, no names - race numbers only.
