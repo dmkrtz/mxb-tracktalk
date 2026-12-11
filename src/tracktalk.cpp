@@ -3,9 +3,8 @@
 // (hot-swappable). Its Shutdown must undo everything it started.
 // Talk to the riders near you on the same multiplayer server: the closer, the louder, from the direction they are in.
 //   - Positions: the game gives every plugin the positions of all riders (RaceTrackPosition) - nothing is sent for that.
-//   - Room: the server you ride on, as a signed room token. Runs on its own ("TrackTalk should also run
-//     without MXB-UI"): with MXB-UI and its Online Services on, the token comes from there (the core exports MXBUI_VoiceInfo,
-//     nothing is sent twice); else TrackTalk asks servers.mxb-mods.com itself (POST /api/voice/join) with what the game gives
+//   - Room: the server you ride on, as a signed room token. TrackTalk leads the voice chat on its own, with or without
+//     MXB-UI: it asks servers.mxb-mods.com itself (POST /api/voice/join) with what the game gives
 //     every plugin: server name, track, rider name, GUID (EventInit) and the own race number (RaceAddEntry + positions).
 //     The API finds the server's address by its name in its server list; to tell servers of the same name apart (and LAN
 //     servers) srvaddr.h watches where the game sends its UDP packets: the sendto entry of the game's import table points to a
@@ -31,7 +30,7 @@
 #include "WebView2.h"
 #include "mxbui_plugin_api.h"
 
-#define PV_VERSION "1.0.13"
+#define PV_VERSION "1.0.14"
 #define PV_VERSION_W L"1.0.0"
 
 // ---------------------------------------------------------------- paths, log
@@ -220,7 +219,7 @@ static std::string Describe() {
     j += num("range", "Range", c.range, 10, 100, 5, std::to_string(c.range) + " m", on, "How far your voice goes - riders further away do not hear you") + ",";
     j += std::string("{\"type\":\"toggle\",\"id\":\"mute_all\",\"label\":\"Mute everyone\",\"value\":") + (c.muteAll ? "true" : "false") + ",\"enabled\":" + (on ? "true" : "false") + "},";
     j += "{\"type\":\"heading\",\"label\":\"About\"},";
-    j += "{\"type\":\"note\",\"text\":\"The room is your server: with MXB-UI's Online Services on it comes from there, else TrackTalk asks servers.mxb-mods.com itself "
+    j += "{\"type\":\"note\",\"text\":\"The room is your server: TrackTalk asks servers.mxb-mods.com for it "
          "(server name, track, your Steam ID and race number). "
          "The sound goes directly from rider to rider, encrypted. The voice service introduces the riders of a room to each other "
          "and keeps a status per rider in memory while you are connected: your race number, name and Steam ID (so abuse can be reported) and plugin version, settings and connection quality - "
@@ -370,16 +369,6 @@ static void* MxbuiExport(const char* name) {
         last = f;
     }
     return last;
-}typedef int (*FnVoiceInfo)(char*, int);
-static std::string VoiceInfo() {
-    static FnVoiceInfo fn = nullptr; static ULONGLONG next = 0;
-    if (GetTickCount64() >= next) {
-        next = GetTickCount64() + 5000; fn = nullptr;
-        fn = (FnVoiceInfo)MxbuiExport("MXBUI_VoiceInfo");
-    }
-    if (!fn) return "";
-    char b[4096]; const int n = fn(b, sizeof b);
-    return n > 0 ? std::string(b, n) : "";
 }
 
 // MXB-UI says when the player types in the chat / uses one of its views on the track: our keys are ignored then (0 without MXB-UI)
@@ -393,7 +382,7 @@ static bool KeysBusy() {
     return fn && fn() != 0;
 }
 
-// ---------------------------------------------------------------- the room without MXB-UI: POST /api/voice/join
+// ---------------------------------------------------------------- the room: POST /api/voice/join (always our own - MXB-UI has no part in it)
 static std::mutex g_tokMx; static std::string g_tok, g_tokKey; static long long g_tokExp = 0; static std::atomic<int> g_joinBusy{0};
 static ULONGLONG g_joinNext = 0;
 static std::string JsonEsc(const std::string& s) { std::string o = "\""; for (unsigned char c : s) { if (c == '"' || c == '\\') { o += '\\'; o += (char)c; } else if (c < 0x20) { char t[8]; snprintf(t, sizeof t, "\\u%04x", c); o += t; } else o += (char)c; } return o + "\""; }
@@ -424,29 +413,24 @@ static DWORD WINAPI JoinWorker(void* p) {
     }
     delete j; g_joinBusy = 0; return 0;
 }
-// the room for the page: MXB-UI's token when it has one, else our own (asked only after MXB-UI had 10 s to give one)
+// the room for the page: our own token from the API (TrackTalk leads the voice chat on its own, with or without MXB-UI)
 static std::string RoomInfo(const Cfg& c) {
-    static ULONGLONG noUiSince = 0;
+    static ULONGLONG since = 0; static std::string sinceKey;   // (when this server / number was first seen: the wait for its address)
     const ULONGLONG now = GetTickCount64();
-    std::string ui = VoiceInfo();
-    if (!ui.empty()) { noUiSince = 0; return ui; }
-    if (!noUiSince) noUiSince = now;
     Me me; { std::lock_guard<std::mutex> g(g_meMx); me = g_me; }
     const std::string addr = srvaddr::Current(g_inEvent);   // (the API picks the server by it - by name alone it can be "ambiguous")
     const int num = g_ownNum;
     if (me.server.empty() || me.guid.empty() || num <= 0) return "";
-    const std::string key = me.server + "|" + me.track + "|" + std::to_string(num) + "|" + me.guid + "|" + addr;
+    const std::string base = me.server + "|" + me.track + "|" + std::to_string(num) + "|" + me.guid;
+    if (base != sinceKey) { sinceKey = base; since = now; }
+    const std::string key = base + "|" + addr;
     std::string tok; long long exp;
     { std::lock_guard<std::mutex> g(g_tokMx); if (g_tokKey == key) { tok = g_tok; exp = g_tokExp; } else { tok.clear(); exp = 0; } }
     const long long left = exp - (long long)time(nullptr);
     // (waits up to 10 s for the address - then by the server name (the next try, 15 s later, takes the address if one came);
-    // not at all for a server in the own network: no public address will come; MXB-UI then only 3 s)
+    // not at all for a server in the own network: no public address will come)
     const bool lan = srvaddr::Lan();
-    // (MXB-UI's room first - but without MXB-UI, TrackTalk on its own: no waiting for it at all)
-    static bool uiThere = false; static ULONGLONG uiChecked = 0;
-    if (now - uiChecked > 5000) { uiChecked = now; uiThere = MxbuiExport("MXBUI_VoiceInfo") != nullptr; }
-    const ULONGLONG grace = !uiThere ? 0 : lan ? 3000 : 10000;
-    if ((tok.empty() || left < 120) && now - noUiSince >= grace && (!addr.empty() || lan || now - noUiSince >= 10000) && now >= g_joinNext && !g_joinBusy) {
+    if ((tok.empty() || left < 120) && (!addr.empty() || lan || now - since >= 10000) && now >= g_joinNext && !g_joinBusy) {
         int z = 0;
         if (g_joinBusy.compare_exchange_strong(z, 1)) {
             g_joinNext = now + 15000;   // (the API takes 4 a minute)
