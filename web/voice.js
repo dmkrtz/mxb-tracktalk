@@ -238,8 +238,9 @@
       .then(function () { send({ type: "signal", to: num, data: { sdp: safeSdp(p.pc.localDescription) } }); })
       .catch(function (e) { log("offer to #" + num + ": " + e); });
   }
-  // a short, anonymous status for the voice service's statistics (no name, no Steam ID, no race numbers; never any sound):
-  // plugin version, settings, how many links work and how good they are - every 10 s or when it changes
+  // a short status for the voice service's admin view (never any sound): the rider's name (with the race number and Steam ID
+  // the service has from the room token - so abuse can be reported), plugin version, settings, how many links work and how
+  // good they are - every 10 s or when it changes
   var statLast = "", statAt = 0, quality = { rtt: 0, loss: 0, relay: 0 }, qualityAt = 0;
   function sampleQuality() {   // round trip time and packet loss over all working links (WebRTC statistics), every 10 s
     if (Date.now() - qualityAt < 10000) return; qualityAt = Date.now();
@@ -266,7 +267,7 @@
     if (!joined) return;
     sampleQuality();
     var links = Object.keys(peers).filter(function (k) { return peers[k].connected; }).length;
-    var m = { type: "stat", ver: (t.me && t.me.ver) || "", mic: !!myMic, tx: !!(micTrack && micTrack.enabled), mode: cfg.mode | 0, range: cfg.range | 0,
+    var m = { type: "stat", ver: (t.me && t.me.ver) || "", name: (t.me && t.me.name) || "", mic: !!myMic, tx: !!(micTrack && micTrack.enabled), mode: cfg.mode | 0, range: cfg.range | 0,
               links: links, rtt: quality.rtt, loss: quality.loss, relay: quality.relay, filter: cfg.filter | 0 }, j = JSON.stringify(m);
     if ((j !== statLast && Date.now() - statAt >= 1000) || Date.now() - statAt > 10000) { statLast = j; statAt = Date.now(); send(m); }   // (at most once a second)
   }
