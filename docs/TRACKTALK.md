@@ -31,13 +31,13 @@ are shown as "no link".)
 
 ### Range: who hears whom
 
-- Every rider has a **range** (10–100 m, setting "Range": *riders further away are not heard*). It is the rider's
-  **hearing** radius: you hear everybody within your own range.
+- Every rider has a **range** (10–100 m, setting "Range": *riders further away do not hear you*). It is the rider's
+  **speaking** radius: everybody within your range hears you – you decide how far your voice goes.
 - Each listener sets volume and 3D direction from the game's positions (HRTF panning, linear fade from 3 m out to the
   range). Beyond the range a rider is silent.
-- The riders tell each other their ranges. **Your voice is only sent to riders whose range reaches you** (with a margin
-  of 10–20 m so it does not flicker at the edge) – less upload on full servers. If a rider's range or position is not
-  known, your voice goes to him anyway.
+- The riders tell each other their ranges: you hear a rider while you are within **his** range. **Your voice is only sent
+  to riders within your range** (with a margin of 10–20 m so it does not flicker at the edge) – less upload on full
+  servers. If a rider's position is not known, your voice goes to him anyway.
 
 ### Hitches in the game's positions
 
@@ -157,21 +157,21 @@ std::string ReadTrackTalk() {
 | `me.talking` | You are sending right now (push to talk held / voice activation open / always on). |
 | `me.micOff` | Your microphone is off ("Listen only" or voice chat disabled). |
 | `me.muteAll` | You muted everybody. |
-| `me.range` | Your range in metres: riders further away are not heard by you. |
+| `me.range` | Your range in metres: how far your voice goes – riders further away do not hear you. |
 | `riders` | Everybody **else** in the voice room (empty unless `conn` is `"connected"`). Riders without TrackTalk are not listed. |
 | `riders[].num` | Race number – match it with the game's rider data (`RaceAddEntry`, `RaceClassification`, `RaceTrackPosition`). |
 | `riders[].name` | The name TrackTalk knows (`""` if none). |
 | `riders[].status` | `"voice"` (connected, microphone on), `"micOff"` (connected, listening only), `"noLink"` (in the room, no direct connection yet). |
-| `riders[].talking` | You hear this rider talking right now (within your range and not muted by you). |
-| `riders[].range` | This rider's range in metres – how far **he** hears (0 = not known yet, e.g. an older TrackTalk on his side). |
+| `riders[].talking` | You hear this rider talking right now (you are within his range and he is not muted by you). |
+| `riders[].range` | This rider's range in metres – how far **his** voice goes (0 = not known yet, e.g. an older TrackTalk on his side). |
 
 ### Drawing ranges on a map
 
-Ranges are **hearing** radii. With the positions you already get from the game (`RaceTrackPosition`):
+Ranges are **speaking** radii. With the positions you already get from the game (`RaceTrackPosition`):
 
-- A circle around **you** with `me.range`: everybody inside it can be heard by you.
-- A circle around a rider with his `range`: everybody inside it can be heard by **him**. So *he hears you* when your
-  distance to him is at most his `range`.
+- A circle around **you** with `me.range`: everybody inside it hears you.
+- A circle around a rider with his `range`: everybody inside it hears **him**. So *you hear him* when your distance to
+  him is at most his `range`.
 - `talking` is a good trigger for highlighting a rider (for example a pulsing ring), `status` for an icon
   (`micOff` = muted microphone, `noLink` = not connected).
 

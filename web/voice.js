@@ -293,23 +293,25 @@
       if (d <= cfg.range) inRange.push({ num: q[0], d: d });
     });
     Object.keys(peers).forEach(function (k) {
-      var p = peers[k], q = posOf(+k, byNum), g = 0, d = -1;
-      p.panner.maxDistance = Math.max(10, cfg.range);
+      // the range belongs to the one who SPEAKS: "10 m" = only riders within 10 m hear me. A rider is heard within HIS range (he tells
+      // it with {st}); unknown (an older version) -> our own
+      var p = peers[k], q = posOf(+k, byNum), g = 0, d = -1, hisRange = p.range || cfg.range;
+      p.panner.maxDistance = Math.max(10, hisRange);
       if (q && mine) {
         var dx = q[1] - mine[1], dy = q[2] - mine[2], dz = q[3] - mine[3]; d = Math.sqrt(dx * dx + dy * dy + dz * dz);
-        if (d <= cfg.range && !cfg.muteAll) g = cfg.volume / 100 * (cfg.vols && cfg.vols[p.num] != null ? cfg.vols[p.num] : 100) / 100;   // (volume per rider)
+        if (d <= hisRange && !cfg.muteAll) g = cfg.volume / 100 * (cfg.vols && cfg.vols[p.num] != null ? cfg.vols[p.num] : 100) / 100;   // (volume per rider)
         p.dist = d;
         if (p.panner.positionX) { p.panner.positionX.setTargetAtTime(q[1], now, 0.05); p.panner.positionY.setTargetAtTime(q[2], now, 0.05); p.panner.positionZ.setTargetAtTime(-q[3], now, 0.05); }
         else p.panner.setPosition(q[1], q[2], -q[3]);
       } else if (!mine && !cfg.muteAll) g = 0;   // (no positions - e.g. in the pits menu: nothing heard)
       p.gain.gain.setTargetAtTime(g, now, 0.08); p.g = g;
-      // sending (less upload on full servers): only to riders whose range reaches us - each rider tells the others his
-      // range ({st}); unknown range / position = send. Margin: on within range + 10 m, off beyond range + 20 m (no flapping at the edge)
+      // sending (less upload on full servers): only to riders within OUR range (they would not hear us anyway); unknown position = send.
+      // Margin: on within range + 10 m, off beyond range + 20 m (no flapping at the edge)
       if (p.tx && p.micAdded === true && micTrack) {
         var want = p.sendOn !== false;
-        if (d < 0 || !p.range) want = true;
-        else if (d <= p.range + 10) want = true;
-        else if (d > p.range + 20) want = false;
+        if (d < 0) want = true;
+        else if (d <= cfg.range + 10) want = true;
+        else if (d > cfg.range + 20) want = false;
         if (want !== (p.sendOn !== false)) { p.sendOn = want; p.tx.sender.replaceTrack(want ? micTrack : null).catch(function () {}); }
       }
     });
