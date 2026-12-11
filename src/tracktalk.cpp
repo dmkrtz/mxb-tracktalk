@@ -29,7 +29,7 @@
 #include "WebView2.h"
 #include "mxbui_plugin_api.h"
 
-#define PV_VERSION "1.0.5"
+#define PV_VERSION "1.0.6"
 #define PV_VERSION_W L"1.0.0"
 
 // ---------------------------------------------------------------- paths, log
@@ -96,7 +96,8 @@ static void WriteDefaults() {
           ";   2 bottom left, 3 bottom right; list_size: 50-200 %.\n"
           "; mute_key / mute_mods: mutes / unmutes your microphone at once (77 = M, mods 1 = Ctrl, 2 = Shift, 4 = Alt: Ctrl+M);\n"
           ";   mute_pad: a controller button instead (see ptt_pad); mic_muted: 1 = muted now.\n"
-          "; filter: noise filter 0 off, 1 normal, 2 strong (also only the voice band); echo / agc: echo cancellation / automatic gain 1 on, 0 off.\n[voice]\n", f);
+          "; filter: noise filter 0 off, 1 normal, 2 strong (also only the voice band); echo / agc: echo cancellation / automatic gain 1 on, 0 off.\n"
+          "; without MXB-UI TrackTalk updates itself: auto_update 1 on / 0 off, update_channel 0 Stable / 1 Preview.\n[voice]\n", f);
     Cfg d; fprintf(f, "enabled=%d\nvolume=%d\nmic=%d\nrange=%d\nmode=%d\nptt_key=%d\nmute_all=%d\nvad=%d\ncard=%d\ncard_key=%d\nlist=%d\nlist_corner=%d\nlist_size=%d\n", d.enabled, d.volume, d.mic, d.range, d.mode, d.ptt, d.muteAll, d.vad, d.overlay, d.overlayKey, d.list, d.listCorner, d.listSize);
     fclose(f);
 }
@@ -342,6 +343,7 @@ static void OnUiEvent(int, const char* ev, void*) {
     g_cfgVer++;
     Publish();
 }
+#include "ttupdate.h"   // (own updates without MXB-UI)
 #include "srvaddr.h"   // (the server's address for the own room request: several servers can share a name)
 // the core of MXB-UI is replaceable (updates) - looked up again every few seconds
 // an export of MXB-UI's core: of the RUNNING core - after an update in the game the old core stays loaded (stopped) and answered
@@ -651,7 +653,7 @@ __declspec(dllexport) int Startup(char* savePath) {
     Log("MXB TrackTalk (proximity voice) %s starting", PV_VERSION);
     if ((g_ui = MXBUI_Load()) != nullptr && (g_uiH = g_ui->Register("tracktalk", "MXB TrackTalk", PV_VERSION, "mxb-mods.com")) > 0) {
         g_ui->SetCallback(g_uiH, OnUiEvent, nullptr); Publish();
-    } else Log("MXB-UI not found - running on its own (settings: %s, room from the API)", g_ini.c_str());
+    } else { Log("MXB-UI not found - running on its own (settings: %s, room from the API)", g_ini.c_str()); ttupd::Start(); }   // (updates itself)
     srvaddr::Start();
     g_quit = false;
     g_thread = CreateThread(nullptr, 0, EngineThread, nullptr, 0, &g_threadId);
@@ -664,6 +666,7 @@ __declspec(dllexport) void Shutdown() {
     if (g_ui && g_uiH > 0) { g_ui->SetCallback(g_uiH, nullptr, nullptr); g_ui->Unregister(g_uiH); }
     g_ui = nullptr; g_uiH = 0;
     srvaddr::Stop();
+    ttupd::Stop();
     Log("stopped");
 }
 // SPluginsBikeEvent_t (interface 9): rider name [0], category [344], track ID [444], track name [544], server name [652, 64],
