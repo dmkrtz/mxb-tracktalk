@@ -38,11 +38,27 @@
   if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) navigator.mediaDevices.addEventListener("devicechange", function () {
     listDevices().then(function () { if (micStream && micWant) restartMic(); });   // (the chosen one came back / went away)
   });
+  // the microphone's filters (settings "Talking"): filter 0 off / 1 normal (the browser's noise suppression) / 2 strong (+ the voice band
+  // only), echo cancellation, automatic gain
+  var fx = { filter: 1, echo: true, agc: true }, micFx = "1|1|1", micFxUsed = "", micHp = null, micLp = null, micLoop = null, loopOn = false;
+  function bandFor(f) { if (!micHp) return; var now = ctx.currentTime; micHp.frequency.setTargetAtTime(f >= 2 ? 150 : 20, now, 0.05); micLp.frequency.setTargetAtTime(f >= 2 ? 7000 : 20000, now, 0.05); }
+  function takeFx(cfg) {
+    var f = cfg.filter == null ? 1 : +cfg.filter, e = cfg.echo == null ? true : !!cfg.echo, g = cfg.agc == null ? true : !!cfg.agc;
+    fx = { filter: f, echo: e, agc: g }; bandFor(f);
+    micFx = (f > 0 ? 1 : 0) + "|" + (e ? 1 : 0) + "|" + (g ? 1 : 0);   // (what the browser does: noise suppression, echo cancellation, gain)
+    if (micStream && micFxUsed && micFxUsed !== micFx) { log("microphone filters: noise " + f + ", echo " + (e ? 1 : 0) + ", gain " + (g ? 1 : 0)); restartMic(); }
+  }
+  // "Hear yourself" (test on the settings page): you hear exactly what would go out - filters, level, voice activation / push to talk
+  function loopUpdate(cfg) {
+    if (!micLoop) return;
+    var send = !cfg.muted && (cfg.mode === 2 || (cfg.mode === 0 && !!(lastTick && lastTick.ptt)) || (cfg.mode === 1 && (vadNode || vadTimer ? vad.open : false)));
+    micLoop.gain.setTargetAtTime(loopOn && send ? 1 : 0, ctx.currentTime, 0.02);
+  }
   function restartMic() {   // a new device: a new stream, the senders get the new track (no new negotiation)
     if (!micStream) return;
-    try { micStream.getTracks().forEach(function (t) { t.stop(); }); micSrc.disconnect(); micGain.disconnect(); micDelay.disconnect(); } catch (e) {}
+    try { micStream.getTracks().forEach(function (t) { t.stop(); }); micSrc.disconnect(); micGain.disconnect(); micHp.disconnect(); micLp.disconnect(); micDelay.disconnect(); micLoop.disconnect(); } catch (e) {}
     vadStop();
-    micStream = micSrc = micGain = micAnalyser = micOut = micTrack = micDelay = null; micError = "";
+    micStream = micSrc = micGain = micAnalyser = micOut = micTrack = micDelay = micHp = micLp = micLoop = null; micError = "";
     Object.keys(peers).forEach(function (k) { if (peers[k].micAdded) peers[k].micAdded = "swap"; });
     startMic();
   }
@@ -53,13 +69,19 @@
     (want ? listDevices() : Promise.resolve([])).then(function (mics) {
       var d = mics.filter(function (m) { return m.label === want; })[0];   // (by name; missing -> the Windows default)
       micUsing = d ? d.label : "";
-      return navigator.mediaDevices.getUserMedia({ audio: { deviceId: d ? { exact: d.deviceId } : undefined, echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
+      micFxUsed = micFx;   // (the browser's filters are fixed for a stream: another setting = a new stream, restartMic)
+      return navigator.mediaDevices.getUserMedia({ audio: { deviceId: d ? { exact: d.deviceId } : undefined, echoCancellation: fx.echo, noiseSuppression: fx.filter > 0,
+        autoGainControl: fx.agc }, video: false });
     }).then(function (s) {
       var a = audio(); micStream = s; micError = "";
       micSrc = a.createMediaStreamSource(s); micGain = a.createGain(); micAnalyser = a.createAnalyser(); micAnalyser.fftSize = 512;
       micOut = a.createMediaStreamDestination();
       micDelay = a.createDelay(0.2); micDelay.delayTime.value = vadMode ? VAD_PREROLL : 0;
-      micSrc.connect(micGain); micGain.connect(micAnalyser); micGain.connect(micDelay); micDelay.connect(micOut);
+      // "Strong" noise filter: also the voice band only (no rumble / wind below 150 Hz, no hiss above 7 kHz) - off / normal: open
+      micHp = a.createBiquadFilter(); micHp.type = "highpass"; micLp = a.createBiquadFilter(); micLp.type = "lowpass"; bandFor(fx.filter);
+      micLoop = a.createGain(); micLoop.gain.value = 0;   // "Hear yourself": what goes out, to your own ears (the settings page)
+      micSrc.connect(micGain); micGain.connect(micHp); micHp.connect(micLp); micLp.connect(micAnalyser); micLp.connect(micDelay); micDelay.connect(micOut);
+      micDelay.connect(micLoop); micLoop.connect(a.destination);
       vadStart(a);
       micTrack = micOut.stream.getAudioTracks()[0]; micTrack.enabled = false;
       Object.keys(peers).forEach(function (k) { var p = peers[k]; if (p.tx && p.micAdded === "swap") { p.micAdded = true; p.sendOn = true; p.tx.sender.replaceTrack(micTrack).catch(function () {}); } else addMic(p); });
@@ -74,9 +96,9 @@
   }
   function stopMic() {   // (settings preview over, not on a server: the microphone is free again)
     if (!micStream || Object.keys(peers).length) return;
-    try { micStream.getTracks().forEach(function (t) { t.stop(); }); micSrc.disconnect(); micGain.disconnect(); micDelay.disconnect(); } catch (e) {}
+    try { micStream.getTracks().forEach(function (t) { t.stop(); }); micSrc.disconnect(); micGain.disconnect(); micHp.disconnect(); micLp.disconnect(); micDelay.disconnect(); micLoop.disconnect(); } catch (e) {}
     vadStop();
-    micStream = micSrc = micGain = micAnalyser = micOut = micTrack = micDelay = null; micError = "";
+    micStream = micSrc = micGain = micAnalyser = micOut = micTrack = micDelay = micHp = micLp = micLoop = null; micError = "";
     log("microphone off");
   }
   // the level on the same scale as the voice activation setting (0..100: threshold dB = -70 + level / 2)
@@ -93,6 +115,7 @@
     if (Date.now() - meterAt < 30) return;   // (about 30 a second - at 10 it stuttered)
     meterAt = Date.now();
     vadLevel = cfg.vad || 0;   // (the settings preview: the voice activation runs too - the bar is green exactly when it would send)
+    loopUpdate(cfg);
     post({ type: "meter", level: Math.round(meterPeak), on: l >= 0 && (vadNode || vadTimer ? vad.open : meterPeak > (cfg.vad || 0)), err: micError && micError !== "pending" ? micError : "" });
   }
   // ---------------------------------------------------------------- voice activation (it cut off in short pauses
@@ -103,7 +126,7 @@
   //  - closing: 6 dB lower than opening (hysteresis) and only after VAD_HOLD ms of quiet - pauses between words stay open
   //  - what is sent runs VAD_PREROLL later than what it hears, so the first syllable is not cut off
   // Sets the microphone track itself (not only at the plugin's 10 ticks a second).
-  var VAD_HOLD = 700, VAD_PREROLL = 0.1;
+  var VAD_HOLD = 700, VAD_PREROLL = 0.1, vadMuted = false;
   var vadBuf = null, vadNode = null, vadTimer = 0, vadFilt = null, vadMode = false, vadLevel = 50;
   var vad = { floor: -60, open: false, until: 0, hits: 0, peak: -90 };
   var VAD_WORKLET = "class V extends AudioWorkletProcessor{constructor(){super();this.s=0;this.n=0;this.f=Math.round(sampleRate/100);}" +
@@ -122,7 +145,7 @@
       if (vad.open || (vad.hits >= 4 && db > vad.peak - 12)) { vad.open = true; vad.until = now + VAD_HOLD; }
     } else vad.hits = 0;
     if (vad.open && now > vad.until) vad.open = false;
-    if (vadMode && micTrack && micTrack.enabled !== vad.open) { micTrack.enabled = vad.open; }
+    if (vadMode && micTrack && micTrack.enabled !== (vad.open && !vadMuted)) { micTrack.enabled = vad.open && !vadMuted; }
   }
   function vadStart(a) {
     vadStop();
@@ -377,6 +400,9 @@
   function onTick(t) {
     lastTick = t;
     var cfg = t.cfg || {};
+    takeFx(cfg);
+    loopOn = !!(t.loop && t.preview);   // (only while the settings page is open)
+    if (!loopOn && micLoop) micLoop.gain.setTargetAtTime(0, ctx.currentTime, 0.02);
     if ((cfg.micDevice || "") !== micWant) { micWant = cfg.micDevice || ""; if (micStream) restartMic(); }   // (another device chosen)
     if (t.preview && cfg.enabled && cfg.mode !== 3) {
       audio(); startMic(); if (micGain) micGain.gain.value = (cfg.mic || 0) / 100; meter(cfg);
@@ -394,14 +420,14 @@
       if (Date.now() >= retryAt) { room = r; connect(cfg.server, token); }
     } else if (token !== wsToken && joined) { wsToken = token; send({ type: "refresh", token: token }); }   // (tokens live 10 min, a new one every minute)
     if (micGain) micGain.gain.value = (cfg.mic || 0) / 100;
-    vadLevel = cfg.vad || 0;
+    vadLevel = cfg.vad || 0; vadMuted = !!cfg.muted;
     if (vadMode !== (cfg.mode === 1)) { vadMode = cfg.mode === 1; if (micDelay) micDelay.delayTime.value = vadMode ? VAD_PREROLL : 0; }   // (pre-roll only for the voice activation)
-    if (micTrack) micTrack.enabled = cfg.mode === 2 || (cfg.mode === 0 && !!t.ptt) || (cfg.mode === 1 && (vadNode || vadTimer ? vad.open : false));
+    if (micTrack) micTrack.enabled = !cfg.muted && (cfg.mode === 2 || (cfg.mode === 0 && !!t.ptt) || (cfg.mode === 1 && (vadNode || vadTimer ? vad.open : false)));   // (muted: Ctrl+M - nothing goes out)
     place(t);
     var talking = micTrack && micTrack.enabled;
-    myMic = !!cfg.enabled && cfg.mode !== 3 && !!micStream; myRange = +cfg.range || 0; sendState();
+    myMic = !!cfg.enabled && cfg.mode !== 3 && !cfg.muted && !!micStream; myRange = +cfg.range || 0; sendState();   // (muted: the others see "microphone off")
     stat(t, cfg);
-    status(micError && micError !== "pending" ? micError : !joined ? "Connecting to the voice service ..." : talking ? "Talking" : "Connected");
+    status(micError && micError !== "pending" ? micError : !joined ? "Connecting to the voice service ..." : cfg.muted && cfg.mode !== 3 ? "Microphone muted" : talking ? "Talking" : "Connected");
     hud(joined ? 2 : 1, talking);
     diag(t, cfg);
     if (joined && me > 0 && Date.now() - meAt > 5000) { meAt = Date.now(); post({ type: "me", num: me }); }   // (the plugin: own race number - again after a new event)
@@ -419,7 +445,7 @@
       return "#" + k + ":" + (q.pc ? q.pc.connectionState.slice(0, 4) : "-") + (q.g > 0 ? "+hear" : "") + (q.sendOn === false ? "-send" : "") +
         (byNum[+k] ? "" : tracks[+k] ? "~held" : "~nopos") + (q.range ? "/r" + q.range : ""); }).join(" ");
     var key = "event=" + (t.inEvent ? 1 : 0) + " room=" + (t.room && t.room.token ? 1 : 0) + " ws=" + (ws ? ws.readyState : "-") + " joined=" + (joined ? 1 : 0) +
-      " me=#" + me + "(" + mine + ") mode=" + cfg.mode + " mic=" + (micStream ? (micError ? "err" : "on") : "off") + " range=" + cfg.range + " preview=" + (t.preview ? 1 : 0) +
+      " me=#" + me + "(" + mine + ") mode=" + cfg.mode + (cfg.muted ? " MUTED" : "") + " mic=" + (micStream ? (micError ? "err" : "on") : "off") + " range=" + cfg.range + " preview=" + (t.preview ? 1 : 0) +
       " riders=" + (t.pos || []).length + " peers=[" + ps + "]";
     var open = !!(micTrack && micTrack.enabled);
     if (open && !vadWas) { vadOpens++; vadSince = now; } else if (!open && vadWas) vadOpenMs += now - vadSince;
@@ -432,6 +458,6 @@
     }
   }
   if (bridge && bridge.addEventListener) bridge.addEventListener("message", function (e) { var m = e.data; if (m && m.type === "tick") onTick(m); });
-  window.PV = { onTick: onTick, peers: peers, track: track, posOf: function (n) { return posOf(n, {}); } };   // (tests)
+  window.PV = { onTick: onTick, peers: peers, track: track, posOf: function (n) { return posOf(n, {}); }, loopGain: function () { return micLoop ? micLoop.gain.value : -1; } };   // (tests)
   status("Starting ...");
 })();

@@ -15,7 +15,7 @@ const token = (num) => { const j = { room: ROOM, guid: "FF01100001000000" + Stri
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let fails = 0; const ok = (c, t) => { console.log((c ? "PASS " : "FAIL ") + t); if (!c) fails++; };
 
-const sig = spawn(process.execPath, [path.join(here, "signal.js"), "--port", String(SIG)], { env: { ...process.env, VOICE_TOKEN_SECRET: SECRET }, stdio: "ignore" });
+const sig = spawn(process.execPath, [path.join(here, "signal.js"), "--port", String(SIG), "--admin-port", String(SIG + 3)]   /* (the admin view: not 8792 - a running voice service has it) */, { env: { ...process.env, VOICE_TOKEN_SECRET: SECRET }, stdio: "ignore" });
 const test = `<!doctype html><meta charset=utf-8><script>window.__out=[];window.PV_TEST={postMessage:function(m){window.__out.push(m)}};</script><script src="voice.js"></script>`;
 const web_ = http.createServer((q, s) => {
   const u = q.url.split("?")[0];
@@ -42,9 +42,10 @@ async function page() {
 const A = await page(), B = await page();
 await sleep(1500);
 const cfg = `{enabled:1,volume:100,mic:100,range:60,mode:2,muteAll:0,vad:50,server:"ws://127.0.0.1:${SIG}/ws"}`;
-const tick = (num, pos) => `PV.onTick({type:"tick",cfg:${cfg},ptt:false,inEvent:true,room:{token:"${token(num)}",exp:0},pos:${JSON.stringify(pos)}});1`;
+let bExtra = "";   // (settings of #19 only: muted, his range)
+const tick = (num, pos, extra = "") => `PV.onTick({type:"tick",cfg:Object.assign(${cfg},{${extra}}),ptt:false,inEvent:true,room:{token:"${token(num)}",exp:0},pos:${JSON.stringify(pos)}});1`;
 let bx = 20;
-const loop = setInterval(() => { A.ev(tick(280, [[280, 0, 0, 0, 0], [19, bx, 0, 0, 0]])); B.ev(tick(19, [[280, 0, 0, 0, 0], [19, bx, 0, 0, 0]])); }, 100);
+const loop = setInterval(() => { A.ev(tick(280, [[280, 0, 0, 0, 0], [19, bx, 0, 0, 0]])); B.ev(tick(19, [[280, 0, 0, 0, 0], [19, bx, 0, 0, 0]], bExtra)); }, 100);
 let st = null;
 for (let i = 0; i < 40; i++) {
   await sleep(500);
@@ -54,13 +55,35 @@ for (let i = 0; i < 40; i++) {
 }
 ok(st && st.a.includes('"connected"') && st.b.includes('"connected"'), "both riders connected by WebRTC: " + JSON.stringify(st));
 await sleep(2500);
-const level = `new Promise(r=>{const p=Object.values(PV.peers)[0];if(!p||!p.src){r(-1);return;}const a=p.src.context.createAnalyser();p.gain.connect(a);const b=new Float32Array(a.fftSize);setTimeout(()=>{a.getFloatTimeDomainData(b);let s=0;for(const x of b)s+=x*x;r(Math.sqrt(s/b.length));},400);})`;
+// the loudest 50 ms window within 1.5 s (the fake microphone only beeps once a second - one window could fall into the pause)
+const level = `new Promise(r=>{const p=Object.values(PV.peers)[0];if(!p||!p.src){r(-1);return;}const a=p.src.context.createAnalyser();p.gain.connect(a);const b=new Float32Array(a.fftSize);let mx=0,n=0;const t=setInterval(()=>{a.getFloatTimeDomainData(b);let s=0;for(const x of b)s+=x*x;mx=Math.max(mx,Math.sqrt(s/b.length));if(++n>=30){clearInterval(t);r(mx);}},50);})`;
 const lvIn = await A.ev(level);
 ok(lvIn > 0.001, "#280 hears #19 at 20 m (level " + Number(lvIn).toFixed(4) + ")");
 bx = 200; await sleep(1500);
 const lvOut = await A.ev(level);
 ok(lvOut < lvIn / 10, "#19 at 200 m (range 60 m) is not heard (level " + Number(lvOut).toFixed(5) + ")");
+// the range is the speaker's: #19 at 20 m with HIS range 10 m is not heard; with his microphone muted (Ctrl+M) neither
+bx = 20; bExtra = "range:10"; await sleep(2500);
+const lvShort = await A.ev(level);
+console.log("A sees #19:", await A.ev(`JSON.stringify(Object.values(PV.peers).map(p=>({range:p.range,g:p.g,dist:p.dist})))`), "B stSent:", await B.ev(`JSON.stringify(Object.values(PV.peers).map(p=>p.stSent))`));
+ok(lvShort < lvIn / 10, "#19 at 20 m with his range 10 m is not heard (level " + Number(lvShort).toFixed(5) + ")");
+bExtra = "range:60"; await sleep(2500);
+const lvBack = await A.ev(level);
+ok(lvBack > 0.001, "#19 with his range 60 m is heard again (level " + Number(lvBack).toFixed(4) + ")");
+bExtra = "range:60,muted:1"; await sleep(1500);
+const lvMuted = await A.ev(level);
+ok(lvMuted < lvIn / 10, "#19 muted is not heard (level " + Number(lvMuted).toFixed(5) + ")");
+ok(await A.ev(`Object.values(PV.peers)[0].micOff===true`), "#280 sees #19's microphone as off while he is muted");
+// "Hear yourself" (settings page open, loop on): #19 hears his own microphone - and not any more when the page closes
+bExtra = "range:60"; await sleep(500);
+clearInterval(loop);
+const loop2 = setInterval(() => { A.ev(tick(280, [[280, 0, 0, 0, 0], [19, 20, 0, 0, 0]])); B.ev(tick(19, [[280, 0, 0, 0, 0], [19, 20, 0, 0, 0]], "range:60").replace("ptt:false", "ptt:false,preview:true,loop:true")); }, 100);
+await sleep(1500);
+const lgOn = await B.ev(`PV.loopGain()`);
+clearInterval(loop2);
+ok(lgOn > 0.5, "hear yourself: own microphone to the speakers (gain " + lgOn + ")");
 const logs = await A.ev(`JSON.stringify(__out.filter(m=>m.type==="log").map(m=>m.text))`);
 console.log("page log A:", logs);
+console.log("page log B:", await B.ev(`JSON.stringify(__out.filter(m=>m.type==="log").map(m=>m.text).filter(t=>!/^state:/.test(t)))`));
 clearInterval(loop); A.close(); B.close(); br.kill(); sig.kill(); web_.close();
 console.log(fails ? fails + " FAILED" : "all passed"); process.exit(fails ? 1 : 0);

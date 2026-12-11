@@ -60,6 +60,23 @@ static void CardTick(const Cfg& c) {
         downWas = down;
     }
     if (keyNow && !keyWas && g_inEvent) g_pinned = !g_pinned;
+    {   // mute / unmute (Ctrl+M or a pad button): always while the game is in front - also in the pause menu, the pits, while typing
+        // (Ctrl+M types nothing), not only on the track
+        static bool muteWas = false;
+        bool m = false;
+        if (c.mutePad) m = PadDown(c.mutePad);
+        else if (c.muteKey && (GetAsyncKeyState(c.muteKey) & 0x8000)) {
+            const bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0, sh = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0, alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+            m = ctrl == ((c.muteMods & 1) != 0) && sh == ((c.muteMods & 2) != 0) && alt == ((c.muteMods & 4) != 0);
+        }
+        m = m && GameInFront() && c.enabled && c.mode != 3;
+        if (m && !muteWas) {
+            int now2; { std::lock_guard<std::mutex> g(g_cfgMx); g_cfg.micMuted = !g_cfg.micMuted; now2 = g_cfg.micMuted; IniSet("mic_muted", now2); }
+            Log("microphone %s (%s)", now2 ? "muted" : "on", MuteName(c).c_str());
+            g_cfgVer++; Publish();
+        }
+        muteWas = m;
+    }
     keyWas = keyNow;
     if (!g_inEvent) g_pinned = false;
     if (g_pinned && front && now >= nextStep) {
@@ -79,12 +96,14 @@ static void CardTick(const Cfg& c) {
     const bool vis = g_inEvent && (g_pinned || (c.overlay == 1) || (c.overlay == 0 && now < showUntil && c.enabled));
     Card k; k.visible = vis; k.range = c.range;
     if (!c.enabled) { k.badge = "OFF"; k.tone = 0; }
+    else if (c.micMuted && c.mode != 3) { k.badge = "MIC OFF"; k.tone = 1; }
     else if (h.conn == 2) { k.badge = c.muteAll ? "MUTED" : "ON"; k.tone = c.muteAll ? 1 : 2; }
     else { k.badge = "WAIT"; k.tone = 1; }
     static const char* kModes[] = {"Hold to talk", "Voice activation", "Mic always on", "Listen only"};
     k.keyIsMic = c.mode != 0; k.key = c.mode == 0 ? (c.pttPad ? PttName(c).substr(4) : ShortKey(c.ptt)) : "";   // (a controller button: "A", "LB" ...)
     k.keyActive = h.talking;
     k.keyText = h.talking ? "Talking" : kModes[std::clamp(c.mode, 0, 3)];
+    if (c.micMuted && c.mode != 3) { k.keyText = "Muted - " + MuteName(c); k.keyActive = false; }
     {   // who speaks (heard): "#57  Name"
         std::lock_guard<std::mutex> g(g_meMx);
         for (int n : h.speaking) { if (k.rows.size() >= 4) break; auto it = g_names.find(n); k.rows.push_back("#" + std::to_string(n) + "  " + (it != g_names.end() ? it->second : std::string())); }

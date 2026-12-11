@@ -155,7 +155,7 @@ std::string ReadTrackTalk() {
 | `conn` | `"off"` (disabled or not on a multiplayer server), `"connecting"`, `"connected"` (in the server's voice room). |
 | `me.num` | Your race number (0 = not known yet). |
 | `me.talking` | You are sending right now (push to talk held / voice activation open / always on). |
-| `me.micOff` | Your microphone is off ("Listen only" or voice chat disabled). |
+| `me.micOff` | Your microphone is off ("Listen only", muted with Ctrl+M, or voice chat disabled). |
 | `me.muteAll` | You muted everybody. |
 | `me.range` | Your range in metres: how far your voice goes – riders further away do not hear you. |
 | `riders` | Everybody **else** in the voice room (empty unless `conn` is `"connected"`). Riders without TrackTalk are not listed. |
