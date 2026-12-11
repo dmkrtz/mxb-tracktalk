@@ -29,7 +29,7 @@
 #include "WebView2.h"
 #include "mxbui_plugin_api.h"
 
-#define PV_VERSION "1.0.0"
+#define PV_VERSION "1.0.1"
 #define PV_VERSION_W L"1.0.0"
 
 // ---------------------------------------------------------------- paths, log
@@ -519,6 +519,11 @@ static void Tick() {
         }
     }
     std::string info = c.enabled && g_inEvent ? RoomInfo(c) : "";
+    {   // diagnosis: riding (the game sends the own bike's telemetry - stops in the pause menu / pits), event, room token
+        static int was = -1; const ULONGLONG t = g_telAt;
+        const int now3 = (t && GetTickCount64() - t < 1000 ? 1 : 0) | (g_inEvent ? 2 : 0) | (info.empty() ? 0 : 4);
+        if (now3 != was) { was = now3; Log("diag: telemetry %s, event %s, room token %s, own race number %d", now3 & 1 ? "running" : "stopped", now3 & 2 ? "yes" : "no", now3 & 4 ? "yes" : "no", (int)g_ownNum); }
+    }
     std::string vols;   // volume per rider, by race number on this server: {"57":40,...}
     {
         std::map<std::string, int> rv; { std::lock_guard<std::mutex> g(g_cfgMx); rv = g_riderVol; }

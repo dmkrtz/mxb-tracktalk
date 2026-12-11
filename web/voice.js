@@ -12,7 +12,7 @@
   "use strict";
   var bridge = window.PV_TEST || (window.chrome && window.chrome.webview);
   function post(m) { try { bridge && bridge.postMessage(m); } catch (e) {} }
-  function log(t) { post({ type: "log", text: String(t).slice(0, 300) }); }
+  function log(t) { post({ type: "log", text: String(t).slice(0, 900) }); }
   var lastStatus = "";
   function status(t) { var n = Object.keys(peers).filter(function (k) { return peers[k].connected; }).length; if (t + n !== lastStatus) { lastStatus = t + n; post({ type: "status", text: t, peers: n }); } }
 
@@ -381,9 +381,9 @@
       meterCfg = cfg; if (!meterTimer) meterTimer = setInterval(function () { if (meterCfg) meter(meterCfg); }, 33);
     } else if (meterTimer) { clearInterval(meterTimer); meterTimer = 0; meterCfg = null; }
     else if (!t.inEvent || !cfg.enabled || cfg.mode === 3) stopMic();
-    if (!cfg.enabled) { disconnect(); status("Off"); hud(0, false); return; }
-    if (!t.inEvent) { disconnect(); status("Waiting for a multiplayer server"); hud(1, false); return; }
-    if (!t.room || !t.room.token) { disconnect(); status("Finding the room of this server ..."); hud(1, false); return; }
+    if (!cfg.enabled) { disconnect(); status("Off"); hud(0, false); diagWhy("off"); return; }
+    if (!t.inEvent) { disconnect(); status("Waiting for a multiplayer server"); hud(1, false); diagWhy("no event (pits menu / not on a server)"); return; }
+    if (!t.room || !t.room.token) { disconnect(); status("Finding the room of this server ..."); hud(1, false); diagWhy("no room token - disconnected"); return; }
     audio();
     if (cfg.mode !== 3) startMic();
     var token = t.room.token, r = "";
@@ -401,6 +401,31 @@
     stat(t, cfg);
     status(micError && micError !== "pending" ? micError : !joined ? "Connecting to the voice service ..." : talking ? "Talking" : "Connected");
     hud(joined ? 2 : 1, talking);
+    diag(t, cfg);
+  }
+  // ---------------------------------------------------------------- diagnosis (tracktalk.log): every change of the state that decides
+  // whether you are heard / hear others - room, connection, microphone, own position, per rider: link, heard, sending to him. The voice
+  // activation is summed up every 10 s (how often it opened, how long it was open). No sound, no names - race numbers only.
+  function diagWhy(w) { var k = "not connected: " + w; if (k !== diagLast) { diagLast = k; log("state: " + k); } }
+  var diagLast = "", diagAt = 0, vadOpens = 0, vadOpenMs = 0, vadWas = false, vadSince = 0, diagNoPos = 0;
+  function diag(t, cfg) {
+    var now = Date.now(), byNum = {}; (t.pos || []).forEach(function (q) { byNum[q[0]] = 1; });
+    var mine = me >= 0 && byNum[me] ? "pos" : me >= 0 && tracks[me] ? "held" : "nopos";
+    var ps = Object.keys(peers).sort().map(function (k) { var q = peers[k];
+      return "#" + k + ":" + (q.pc ? q.pc.connectionState.slice(0, 4) : "-") + (q.g > 0 ? "+hear" : "") + (q.sendOn === false ? "-send" : "") +
+        (byNum[+k] ? "" : tracks[+k] ? "~held" : "~nopos") + (q.range ? "/r" + q.range : ""); }).join(" ");
+    var key = "event=" + (t.inEvent ? 1 : 0) + " room=" + (t.room && t.room.token ? 1 : 0) + " ws=" + (ws ? ws.readyState : "-") + " joined=" + (joined ? 1 : 0) +
+      " me=#" + me + "(" + mine + ") mode=" + cfg.mode + " mic=" + (micStream ? (micError ? "err" : "on") : "off") + " range=" + cfg.range + " preview=" + (t.preview ? 1 : 0) +
+      " riders=" + (t.pos || []).length + " peers=[" + ps + "]";
+    var open = !!(micTrack && micTrack.enabled);
+    if (open && !vadWas) { vadOpens++; vadSince = now; } else if (!open && vadWas) vadOpenMs += now - vadSince;
+    vadWas = open;
+    if (key !== diagLast) { diagLast = key; log("state: " + key); }
+    if (now - diagAt >= 10000) {
+      if (vadWas) { vadOpenMs += now - vadSince; vadSince = now; }
+      if (vadOpens || vadOpenMs) log("sending: opened " + vadOpens + "x, open " + (vadOpenMs / 1000).toFixed(1) + " s of the last " + ((now - (diagAt || now)) / 1000).toFixed(0) + " s");
+      vadOpens = 0; vadOpenMs = 0; diagAt = now;
+    }
   }
   if (bridge && bridge.addEventListener) bridge.addEventListener("message", function (e) { var m = e.data; if (m && m.type === "tick") onTick(m); });
   window.PV = { onTick: onTick, peers: peers, track: track, posOf: function (n) { return posOf(n, {}); } };   // (tests)
