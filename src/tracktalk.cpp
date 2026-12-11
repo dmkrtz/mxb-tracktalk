@@ -29,7 +29,7 @@
 #include "WebView2.h"
 #include "mxbui_plugin_api.h"
 
-#define PV_VERSION "1.0.11"
+#define PV_VERSION "1.0.12"
 #define PV_VERSION_W L"1.0.0"
 
 // ---------------------------------------------------------------- paths, log
@@ -218,7 +218,7 @@ static std::string Describe() {
     j += "{\"type\":\"note\",\"text\":\"The room is your server: with MXB-UI's Online Services on it comes from there, else TrackTalk asks servers.mxb-mods.com itself "
          "(server name, track, your Steam ID and race number). "
          "The sound goes directly from rider to rider, encrypted. The voice service introduces the riders of a room to each other "
-         "and keeps an anonymous status per rider in memory for statistics (plugin version, settings, how many links and how good they are - no name, no Steam ID) - "
+         "and keeps a status per rider in memory while you are connected: your race number, name and Steam ID (so abuse can be reported) and plugin version, settings and connection quality - "
          "never any sound. Experimental.\"}";
     page(j, "]},{\"id\":\"talking\",\"label\":\"Talking\",\"items\":[");
     j += "{\"type\":\"heading\",\"label\":\"Microphone\"},";
@@ -564,6 +564,10 @@ struct EnvDone : Handler<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHand
         return S_OK;
     }
 };
+static std::string OwnName() {   // (the voice service's admin view: reporting abuse) the own entry's name, else the profile's rider name
+    std::lock_guard<std::mutex> g(g_meMx); const int n = g_ownNum;
+    auto it = g_names.find(n); return it != g_names.end() ? it->second : g_me.rider;
+}
 // 10 times a second: settings, room token, push-to-talk and positions to the page
 static void Tick() {
     Cfg c; { std::lock_guard<std::mutex> g(g_cfgMx); c = g_cfg; }
@@ -594,7 +598,7 @@ static void Tick() {
     }
     std::string j = "{\"type\":\"tick\",\"cfg\":{\"enabled\":" + std::to_string(c.enabled) + ",\"volume\":" + std::to_string(c.volume) + ",\"mic\":" + std::to_string(c.mic) +
                     ",\"range\":" + std::to_string(c.range) + ",\"mode\":" + std::to_string(c.mode) + ",\"muteAll\":" + std::to_string(c.muteAll) + ",\"muted\":" + std::to_string(c.micMuted || away ? 1 : 0) + ",\"away\":" + std::to_string(away ? 1 : 0) + ",\"filter\":" + std::to_string(c.filter) + ",\"echo\":" + std::to_string(c.echo) + ",\"agc\":" + std::to_string(c.agc) + ",\"vad\":" + std::to_string(c.vad) +
-                    ",\"server\":\"" + Esc(c.server) + "\",\"micDevice\":\"" + Esc(c.micDevice) + "\",\"vols\":{" + vols + "}},\"me\":{\"ver\":\"" PV_VERSION "\"},\"preview\":" + (g_ui && g_uiH > 0 && g_ui->IsShown(g_uiH) ? "true" : "false") + ",\"loop\":" + (g_loop ? "true" : "false") + ",\"ptt\":" + (ptt ? "true" : "false") + ",\"inEvent\":" + (g_inEvent ? "true" : "false") + ",\"room\":" + (info.empty() ? "null" : info) + ",\"pos\":[";
+                    ",\"server\":\"" + Esc(c.server) + "\",\"micDevice\":\"" + Esc(c.micDevice) + "\",\"vols\":{" + vols + "}},\"me\":{\"ver\":\"" PV_VERSION "\",\"name\":\"" + Esc(OwnName()) + "\"},\"preview\":" + (g_ui && g_uiH > 0 && g_ui->IsShown(g_uiH) ? "true" : "false") + ",\"loop\":" + (g_loop ? "true" : "false") + ",\"ptt\":" + (ptt ? "true" : "false") + ",\"inEvent\":" + (g_inEvent ? "true" : "false") + ",\"room\":" + (info.empty() ? "null" : info) + ",\"pos\":[";
     { std::lock_guard<std::mutex> g(g_posMx); char b[160]; bool f = true;
       for (const Pos& p : g_pos) { snprintf(b, sizeof b, "%s[%d,%.2f,%.2f,%.2f,%.1f]", f ? "" : ",", p.num, p.x, p.y, p.z, p.yaw); j += b; f = false; } }
     j += "]}";

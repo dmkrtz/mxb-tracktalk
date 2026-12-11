@@ -20,9 +20,10 @@ itself from these positions.
 
 Everyone with TrackTalk on the same game server is in the same voice room. The room is identified by the server you are
 on; a signed room token comes from MXB-UI's Online Services, or – without MXB-UI – from `servers.mxb-mods.com`. A small
-signalling service (`voice.mxb-mods.com`) introduces the riders of a room to each other and keeps an anonymous status per rider
-in memory for statistics (plugin version, microphone mode and settings, how many links work, their round trip and loss -
-no name, no Steam ID, no race number; nothing is stored on disk); it never hears any voice.
+signalling service (`voice.mxb-mods.com`) introduces the riders of a room to each other and keeps a status per rider in memory
+while they are connected: race number, name and Steam ID (shown to its operator, so abuse can be reported), plugin
+version, microphone mode and settings, how many links work, their round trip and loss. Nothing is stored on disk; it never
+hears any voice.
 
 ### Voice: peer to peer, encrypted
 
