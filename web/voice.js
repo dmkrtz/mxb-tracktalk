@@ -245,7 +245,7 @@
     if (!joined) return;
     var links = Object.keys(peers).filter(function (k) { return peers[k].connected; }).map(Number);
     var m = { type: "stat", ver: (t.me && t.me.ver) || "", name: (t.me && t.me.name) || "", mic: !!myMic, tx: !!(micTrack && micTrack.enabled), mode: cfg.mode | 0, range: cfg.range | 0,
-              links: links, near: inRange.map(function (r) { return r.num; }) }, j = JSON.stringify(m);
+              links: links }, j = JSON.stringify(m);
     if ((j !== statLast && Date.now() - statAt >= 1000) || Date.now() - statAt > 10000) { statLast = j; statAt = Date.now(); send(m); }   // (at most once a second)
   }
   // our microphone state to the peers (signalling relay, {st:{mic}}): their voice list shows "microphone off"

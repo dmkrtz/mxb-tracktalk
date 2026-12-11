@@ -2,9 +2,14 @@ MXB TrackTalk - third-party files in this folder
 
 fonts\Inter-Regular.fnt, fonts\Inter-SemiBold.fnt - Inter by Rasmus Andersson (https://rsms.me/inter), SIL Open Font License 1.1 (below).
   Rasterized to PiBoSo .fnt by MXBMRP3 (MIT).
-textures\mic.tga, speaker.tga, circle.tga - Font Awesome Free by Fonticons, Inc. (https://fontawesome.com), CC BY 4.0
-  (https://creativecommons.org/licenses/by/4.0/); taken from MXBMRP3's icons.
-textures\corner.tga, keycap.tga - made for MXB TrackTalk (voice\tools\make-sprites.py).
+textures\mic.tga, speaker.tga, circle.tga, helmet.tga, noconn.tga - Font Awesome Free by Fonticons, Inc.
+  (https://fontawesome.com), CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/); copies of MXBMRP3's icons
+  (MXBMRP3 by thomas4f, MIT - MXBMRP3-LICENSE.txt).
+textures\corner.tga, keycap.tga, ring.tga, mic-off.tga - made for MXB TrackTalk (voice\tools\make-sprites.py).
+WebView2Loader.dll (in the folder above) - Microsoft WebView2 SDK, BSD 3-Clause (WebView2-LICENSE.txt, WebView2-NOTICE.txt).
+  The Microsoft Edge WebView2 Runtime itself comes with Windows / Edge and is not shipped.
+tracktalk_core.dll, mxb_tracktalk.dlo - built with MinGW-w64 g++: libgcc / libstdc++ (GPL 3 with the GCC Runtime Library
+  Exception) and winpthreads (MIT) are linked in.
 
 ## SIL Open Font License, Version 1.1
 

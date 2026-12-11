@@ -29,7 +29,7 @@
 #include "WebView2.h"
 #include "mxbui_plugin_api.h"
 
-#define PV_VERSION "1.0.9"
+#define PV_VERSION "1.0.10"
 #define PV_VERSION_W L"1.0.0"
 
 // ---------------------------------------------------------------- paths, log
@@ -215,8 +215,10 @@ static std::string Describe() {
     j += std::string("{\"type\":\"toggle\",\"id\":\"mute_all\",\"label\":\"Mute everyone\",\"value\":") + (c.muteAll ? "true" : "false") + ",\"enabled\":" + (on ? "true" : "false") + "},";
     j += "{\"type\":\"heading\",\"label\":\"About\"},";
     j += "{\"type\":\"note\",\"text\":\"The room is your server: with MXB-UI's Online Services on it comes from there, else TrackTalk asks servers.mxb-mods.com itself "
-         "(server name, track, your Steam ID and race number - you are not listed anywhere for that). "
-         "The sound goes directly from rider to rider, encrypted; the voice service only introduces you. Experimental.\"}";
+         "(server name, track, your Steam ID and race number). "
+         "The sound goes directly from rider to rider, encrypted. The voice service introduces the riders of a room to each other "
+         "and keeps a short status per rider in memory for its operator (version, microphone on/off, who you are connected to) - "
+         "never any sound. Experimental.\"}";
     page(j, "]},{\"id\":\"talking\",\"label\":\"Talking\",\"items\":[");
     j += "{\"type\":\"heading\",\"label\":\"Microphone\"},";
     j += "{\"type\":\"choice\",\"id\":\"mode\",\"label\":\"Microphone\",\"value\":" + std::to_string(c.mode) + ",\"options\":[\"Push to talk\",\"Voice activation\",\"Always on\",\"Off (listen only)\"],\"enabled\":" + (on ? "true" : "false") + "},";
@@ -567,7 +569,8 @@ static void Tick() {
     Cfg c; { std::lock_guard<std::mutex> g(g_cfgMx); c = g_cfg; }
     CardTick(c);
     if (!g_ready || !g_wv) return;
-    const bool ptt = c.mode == 0 && (c.pttPad ? PadDown(c.pttPad) : (c.ptt && (GetAsyncKeyState(c.ptt) & 0x8000) != 0 && !KeysBusy()));   // (key or controller button)
+    // push to talk only while the game window is in front (a key held in another program never opens the microphone)
+    const bool ptt = c.mode == 0 && GameInFront() && (c.pttPad ? PadDown(c.pttPad) : (c.ptt && (GetAsyncKeyState(c.ptt) & 0x8000) != 0 && !KeysBusy()));   // (key or controller button)
     static ULONGLONG nextIni = 0; static FILETIME iniTime = {};   // settings.ini changed by hand (players without MXB-UI): read again
     if (GetTickCount64() >= nextIni) {
         nextIni = GetTickCount64() + 2000; WIN32_FILE_ATTRIBUTE_DATA a;
