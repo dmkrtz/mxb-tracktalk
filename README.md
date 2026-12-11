@@ -40,6 +40,9 @@ Design decisions and why:
 - **Loader + core.** The game loads plugins only at its start; the split lets the voice chat update without a restart.
 - **Rooms by server, signed.** A room is the game server the rider is on; the token comes from MXB-UI's Online Services
   or, without MXB-UI, from the server-list API. The signalling service accepts only valid tokens.
+- **The server's address from the game's own packets.** `src/srvaddr.h` points the `sendto` entry of the game's import
+  table to a function that only notes where packets go and passes each one on unchanged (found by name, left alone if
+  missing, put back at the end) - servers of the same name and LAN servers get the right room.
 
 ## Services
 

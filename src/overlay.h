@@ -53,7 +53,8 @@ static void CardTick(const Cfg& c) {
     const bool keyNow = front && down;
     {   // (diagnosis: the first press after loading the track seemed to be swallowed)
         static bool downWas = false;
-        if (down && !downWas) Log("card key: pressed - %s, %s, card %s -> %s", front ? "game in front, on the track" : "ignored (not in front / not on the track / typing)", g_inEvent ? "in an event" : "no event",
+        // (only presses while the game is in front are logged - a key pressed in another program is not written anywhere)
+        if (down && !downWas && front) Log("card key: pressed - %s, card %s -> %s", g_inEvent ? "in an event" : "no event",
                                   g_pinned ? "pinned" : "not pinned", keyNow && !keyWas && g_inEvent ? (g_pinned ? "unpinned" : "pinned") : "unchanged");
         downWas = down;
     }
