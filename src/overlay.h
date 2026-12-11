@@ -31,9 +31,7 @@ static FnPluginHud FindPluginHud() {
     static FnPluginHud fn = nullptr; static ULONGLONG next = 0;
     if (GetTickCount64() >= next) {
         next = GetTickCount64() + 5000; fn = nullptr;
-        HMODULE mods[512]; DWORD need = 0;
-        if (EnumProcessModules(GetCurrentProcess(), mods, sizeof mods, &need))
-            for (DWORD i = 0; i < need / sizeof(HMODULE) && i < 512 && !fn; i++) fn = (FnPluginHud)(void*)GetProcAddress(mods[i], "MXBUI_PluginHud");
+        fn = (FnPluginHud)MxbuiExport("MXBUI_PluginHud");
     }
     return fn;
 }
@@ -131,8 +129,10 @@ static void CardTick(const Cfg& c) {
                         ",\"size\":" + std::to_string(c.listSize) + ",\"rows\":[";
         if (lv) {
             const int own = g_ownNum;
-            l += "{\"num\":" + std::to_string(own) + ",\"name\":" + JE("You" + (own > 0 ? std::string(" \xc2\xb7 #") + std::to_string(own) : std::string())) +
-                 ",\"self\":true,\"speaking\":" + (h.talking ? "true" : "false") + ",\"status\":1}";
+            // (you: muted with Ctrl+M / listen only - said in words, the crossed microphone alone looked like "not talking")
+            const char* off = c.micMuted && c.mode != 3 ? " \xc2\xb7 Muted" : c.mode == 3 ? " \xc2\xb7 Mic off" : "";
+            l += "{\"num\":" + std::to_string(own) + ",\"name\":" + JE("You" + (own > 0 ? std::string(" \xc2\xb7 #") + std::to_string(own) : std::string()) + off) +
+                 ",\"self\":true,\"muted\":" + (*off ? "true" : "false") + ",\"speaking\":" + (h.talking ? "true" : "false") + ",\"status\":1}";
             std::lock_guard<std::mutex> g(g_meMx);
             for (auto& r : h.heard) {
                 auto it = g_names.find(r.num);
@@ -211,10 +211,11 @@ static void BuildList() {
     Cfg c; { std::lock_guard<std::mutex> g(g_cfgMx); c = g_cfg; }
     HudState h; { std::lock_guard<std::mutex> g(g_hudMx); h = g_hud; }
     if (!c.list || !c.enabled || !g_inEvent || h.conn != 2 || g_uiList) return;
-    struct Row { std::string text; bool ring, self; int status; };
+    struct Row { std::string text; bool ring, self; int status; bool muted = false; };
     std::vector<Row> rows;
     const int own = g_ownNum;
-    rows.push_back({"You" + (own > 0 ? std::string(" \xc2\xb7 #") + std::to_string(own) : std::string()), h.talking, true, 1});
+    const char* off = c.micMuted && c.mode != 3 ? " \xc2\xb7 Muted" : c.mode == 3 ? " \xc2\xb7 Mic off" : "";
+    rows.push_back({"You" + (own > 0 ? std::string(" \xc2\xb7 #") + std::to_string(own) : std::string()) + off, h.talking, true, 1, *off != 0});
     { std::lock_guard<std::mutex> g(g_meMx);
       for (auto& r : h.heard) { auto it = g_names.find(r.num); rows.push_back({it != g_names.end() && !it->second.empty() ? it->second : "#" + std::to_string(r.num), r.speaking, false, r.status}); } }
     const float s = c.listSize / 100.f, rowH = 44 * s, av = 36 * s, fs = 20 * s, m = 40, pillH = 30 * s, icoS = 20 * s;
@@ -228,7 +229,7 @@ static void BuildList() {
         const int font = r.self ? FN_BOLD : FN_REG;
         const bool dim = !r.self && r.status == 0;   // no TrackTalk: greyed out
         int sp = 0; unsigned long ic = TXT;   // status icon: you = sending / not sending; others: mic off / no TrackTalk
-        if (r.self) { sp = r.ring ? SP_MIC : SP_MICOFF; ic = r.ring ? GREEN : RED; }
+        if (r.self) { sp = r.muted ? SP_MICOFF : SP_MIC; ic = r.muted ? RED : r.ring ? GREEN : DIMT; }   // (talking green, ready grey, muted red)
         else if (r.status == 2) { sp = SP_MICOFF; ic = RED; }
         else if (r.status == 0) { sp = SP_NOCONN; ic = DIMT; }
         else if (r.status == 3) { sp = SP_NOCONN; ic = RGBA(232, 162, 58); }   // in voice, but no WebRTC link (amber)

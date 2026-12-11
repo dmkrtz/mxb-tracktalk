@@ -29,7 +29,7 @@
 #include "WebView2.h"
 #include "mxbui_plugin_api.h"
 
-#define PV_VERSION "1.0.4"
+#define PV_VERSION "1.0.5"
 #define PV_VERSION_W L"1.0.0"
 
 // ---------------------------------------------------------------- paths, log
@@ -344,14 +344,25 @@ static void OnUiEvent(int, const char* ev, void*) {
 }
 #include "srvaddr.h"   // (the server's address for the own room request: several servers can share a name)
 // the core of MXB-UI is replaceable (updates) - looked up again every few seconds
-typedef int (*FnVoiceInfo)(char*, int);
+// an export of MXB-UI's core: of the RUNNING core - after an update in the game the old core stays loaded (stopped) and answered
+// "nothing" (the card was drawn by TrackTalk, no voice range in the TAB view until a restart). MXB-UI 1.0.9+ marks the running core
+// (MXBUI_CoreActive); with older cores the newest one (loaded last) is taken.
+static void* MxbuiExport(const char* name) {
+    HMODULE mods[512]; DWORD need = 0; void* last = nullptr;
+    if (!EnumProcessModules(GetCurrentProcess(), mods, sizeof mods, &need)) return nullptr;
+    for (DWORD i = 0; i < need / sizeof(HMODULE) && i < 512; i++) {
+        void* f = (void*)GetProcAddress(mods[i], name); if (!f) continue;
+        auto act = (int (*)())(void*)GetProcAddress(mods[i], "MXBUI_CoreActive");
+        if (act) { if (act()) return f; continue; }   // (a stopped core of 1.0.9+: never)
+        last = f;
+    }
+    return last;
+}typedef int (*FnVoiceInfo)(char*, int);
 static std::string VoiceInfo() {
     static FnVoiceInfo fn = nullptr; static ULONGLONG next = 0;
     if (GetTickCount64() >= next) {
         next = GetTickCount64() + 5000; fn = nullptr;
-        HMODULE mods[512]; DWORD need = 0;
-        if (EnumProcessModules(GetCurrentProcess(), mods, sizeof mods, &need))
-            for (DWORD i = 0; i < need / sizeof(HMODULE) && i < 512 && !fn; i++) fn = (FnVoiceInfo)(void*)GetProcAddress(mods[i], "MXBUI_VoiceInfo");
+        fn = (FnVoiceInfo)MxbuiExport("MXBUI_VoiceInfo");
     }
     if (!fn) return "";
     char b[4096]; const int n = fn(b, sizeof b);
@@ -364,9 +375,7 @@ static bool KeysBusy() {
     static FnKeysBusy fn = nullptr; static ULONGLONG next = 0;
     if (GetTickCount64() >= next) {
         next = GetTickCount64() + 5000; fn = nullptr;
-        HMODULE mods[512]; DWORD need = 0;
-        if (EnumProcessModules(GetCurrentProcess(), mods, sizeof mods, &need))
-            for (DWORD i = 0; i < need / sizeof(HMODULE) && i < 512 && !fn; i++) fn = (FnKeysBusy)(void*)GetProcAddress(mods[i], "MXBUI_KeysBusy");
+        fn = (FnKeysBusy)MxbuiExport("MXBUI_KeysBusy");
     }
     return fn && fn() != 0;
 }
