@@ -29,7 +29,7 @@
 #include "WebView2.h"
 #include "mxbui_plugin_api.h"
 
-#define PV_VERSION "1.0.6"
+#define PV_VERSION "1.0.7"
 #define PV_VERSION_W L"1.0.0"
 
 // ---------------------------------------------------------------- paths, log
@@ -428,7 +428,9 @@ static std::string RoomInfo(const Cfg& c) {
     std::string tok; long long exp;
     { std::lock_guard<std::mutex> g(g_tokMx); if (g_tokKey == key) { tok = g_tok; exp = g_tokExp; } else { tok.clear(); exp = 0; } }
     const long long left = exp - (long long)time(nullptr);
-    if ((tok.empty() || left < 120) && now - noUiSince >= 10000 && (!addr.empty() || now - noUiSince >= 30000) && now >= g_joinNext && !g_joinBusy) {   // (waits up to 30 s for the address)
+    // (waits up to 30 s for the address - not for a server in the own network: no public address will come; MXB-UI then only 3 s)
+    const bool lan = srvaddr::Lan();
+    if ((tok.empty() || left < 120) && now - noUiSince >= (lan ? 3000 : 10000) && (!addr.empty() || lan || now - noUiSince >= 30000) && now >= g_joinNext && !g_joinBusy) {
         int z = 0;
         if (g_joinBusy.compare_exchange_strong(z, 1)) {
             g_joinNext = now + 15000;   // (the API takes 4 a minute)
