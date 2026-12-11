@@ -1,7 +1,8 @@
 // MXB-UI Proximity Voice - signalling service (Node, no packages). Introduces the players of one MX Bikes server to each
 // other so their WebRTC connections can start; the sound itself never passes here.
 // Rooms: a room is a game server (ip:port). Entry only with a room token of servers.mxb-mods.com (presence heartbeat):
-//   token = base64url(JSON {"room","guid","num","exp"}) + "." + base64url(HMAC-SHA256(secret, "room|guid|num|exp"))
+//   token = base64url(JSON {"room","guid","num","exp"}) + "." + base64url(HMAC-SHA256(secret, "room|guid|num|exp")) - "guid" may be
+//   empty or missing (signed as ""); it is never kept: the service stores no Steam ID, no name and shows no race number
 // The secret comes from the environment (VOICE_TOKEN_SECRET; Start-VoiceSignal.ps1 reads it from the DPAPI file) - never
 // logged. Logs carry no tokens, GUIDs or names.
 // Messages (JSON text frames):
@@ -9,7 +10,7 @@
 //   client -> {"type":"refresh","token"}         (a newer token of the same room/rider; keeps the connection valid)
 //   client -> {"type":"signal","to":num,"data"}  server -> to that peer {"type":"signal","from":num,"data"}
 //   client -> {"type":"leave"}                   server -> others {"type":"peer-join","num"} / {"type":"peer-leave","num"}
-//   client -> {"type":"stat","ver","name","mic","mode","range","links":[num]}   every ~10 s, kept for the admin view
+//   client -> {"type":"stat","ver","mic","tx","mode","range","links","rtt","loss","relay","filter"}   every ~10 s, kept for the admin view
 // Admin view (see who is connected where, for debugging - never any sound, it does not pass here):
 //   https://voice.mxb-mods.com/ (password login, scrypt hash from VOICE_ADMIN_HASH - set by the operator; session cookie,
 //   login attempts limited) and http://127.0.0.1:8792/ (localhost only,
@@ -47,8 +48,9 @@ function iceFor(num) {
   }
   return ice;
 }
-const events = [];   // admin view: [{t, room, num, ev, info}] - the last 300
-function event(room, num, ev, info) { events.push({ t: Date.now(), room: room || "", num: num, ev: ev, info: info || "" }); if (events.length > 300) events.shift(); }
+const events = [];   // admin view: [{t, room, ev, info}] - the last 300
+function event(room, num, ev, info) { events.push({ t: Date.now(), room: room || "", ev: ev, info: info || "" });   // (anonymous: no race number)
+  if (events.length > 300) events.shift(); }
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 
 function b64u(buf) { return Buffer.from(buf).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); }
@@ -58,12 +60,12 @@ function verify(token) {
   const [p, sig] = token.split(".");
   if (!p || !sig) return { error: "token" };
   let j; try { j = JSON.parse(unb64u(p).toString("utf8")); } catch (e) { return { error: "token" }; }
-  if (!j || typeof j.room !== "string" || typeof j.guid !== "string" || !Number.isInteger(j.num) || !Number.isInteger(j.exp)) return { error: "token" };
-  const want = crypto.createHmac("sha256", SECRET).update(`${j.room}|${j.guid}|${j.num}|${j.exp}`).digest();
+  if (!j || typeof j.room !== "string" || (j.guid !== undefined && typeof j.guid !== "string") || !Number.isInteger(j.num) || !Number.isInteger(j.exp)) return { error: "token" };
+  const want = crypto.createHmac("sha256", SECRET).update(`${j.room}|${j.guid || ""}|${j.num}|${j.exp}`).digest();
   const got = unb64u(sig);
   if (got.length !== want.length || !crypto.timingSafeEqual(got, want)) return { error: "token" };
   if (j.exp <= Math.floor(Date.now() / 1000)) return { error: "expired" };
-  return { room: j.room, guid: j.guid, num: j.num, exp: j.exp };
+  return { room: j.room, num: j.num, exp: j.exp };   // (the GUID only counts for the signature - not kept)
 }
 
 // ---------------------------------------------------------------- minimal WebSocket (RFC 6455, text frames)
@@ -96,7 +98,7 @@ function onMessage(c, text) {
     let r = rooms.get(v.room); if (!r) { r = new Map(); rooms.set(v.room, r); }
     const old = r.get(v.num); if (old && old !== c) { old.err("replaced"); leave(old); old.close(); }
     if (r.size >= MAX_ROOM) { event(v.room, v.num, "refused", "full"); return c.err("full"); }
-    c.room = v.room; c.num = v.num; c.exp = v.exp; c.guid = v.guid; c.since = Date.now(); c.stat = null;
+    c.room = v.room; c.num = v.num; c.exp = v.exp; c.since = Date.now(); c.stat = null;   // (a GUID in the token is checked, never kept)
     event(v.room, v.num, "join", old && old !== c ? "replaced an older connection" : "");
     const peers = [...r.keys()];
     r.set(v.num, c);
@@ -112,9 +114,12 @@ function onMessage(c, text) {
   }
   if (m.type === "leave") { leave(c); return; }
   if (m.type === "stat") {   // (admin view only - kept as plain, length-limited values)
-    const nums = (a) => Array.isArray(a) ? a.filter(Number.isInteger).slice(0, 64) : [];
-    c.stat = { at: Date.now(), ver: String(m.ver || "").slice(0, 16), name: String(m.name || "").slice(0, 64), mic: !!m.mic, tx: !!m.tx,
-               mode: Number.isInteger(m.mode) ? m.mode : -1, range: Number.isFinite(m.range) ? m.range : 0, links: nums(m.links) };
+    // anonymous: settings and link quality only (an older client's name / race numbers are not kept)
+    const n = (v, lo, hi) => Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : 0;
+    c.stat = { at: Date.now(), ver: String(m.ver || "").slice(0, 16), mic: !!m.mic, tx: !!m.tx,
+               mode: Number.isInteger(m.mode) ? m.mode : -1, range: n(m.range, 0, 1000), filter: n(m.filter, 0, 9),
+               links: Array.isArray(m.links) ? Math.min(m.links.length, 64) : n(m.links, 0, 64),
+               rtt: n(m.rtt, 0, 100000), loss: n(m.loss, 0, 100), relay: n(m.relay, 0, 64) };
     return;
   }
 }
@@ -248,8 +253,8 @@ function adminState() {
   const out = [];
   for (const [room, r] of rooms) {
     const riders = [];
-    for (const [num, c] of r) riders.push({ num, guid: c.guid || "", since: c.since || 0, exp: c.exp, stat: c.stat });
-    riders.sort((a, b) => a.num - b.num);
+    for (const [, c] of r) riders.push({ since: c.since || 0, stat: c.stat });   // anonymous: no race number, no Steam ID
+    riders.sort((a, b) => a.since - b.since);
     out.push({ room, server: names[room] || null, riders });
   }
   return { now: Date.now(), rooms: out, events: events.slice(-120).reverse() };
@@ -265,9 +270,9 @@ const ago=t=>{const s=Math.round((Date.now()-t)/1000);return s<60?s+" s":s<3600?
 const MODE=["push to talk","voice activation","always on","listen only"];
 async function tick(){try{const j=await (await fetch("state?n="+crypto.randomUUID(),{cache:"no-store",credentials:"same-origin"})).json();
 document.getElementById("t").textContent=j.rooms.length+" room(s), "+j.rooms.reduce((a,r)=>a+r.riders.length,0)+" rider(s) - "+new Date(j.now).toLocaleTimeString();
-document.getElementById("r").innerHTML=j.rooms.map(r=>'<h2>'+esc(r.server?r.server.name:"(unknown server)")+' <small>'+esc(r.room)+(r.server&&r.server.track?" - "+esc(r.server.track):"")+'</small></h2><div class=box><table><tr><th>#</th><th>Rider</th><th>Steam ID</th><th>Plugin</th><th>Microphone</th><th>Sending</th><th>Range</th><th>WebRTC</th><th>Since</th><th>Status</th></tr>'+
-r.riders.map(p=>{const s=p.stat;return '<tr><td>'+p.num+'</td><td>'+esc(s?s.name:"")+'</td><td class=dim>'+esc(p.guid)+'</td><td>'+esc(s?s.ver:"?")+'</td><td class='+(s&&s.mic?"ok":"off")+'>'+(s?(s.mic?"on":"off")+" <small>"+(MODE[s.mode]||"")+"</small>":"?")+'</td><td class='+(s&&s.tx?"ok":"dim")+'>'+(s?(s.tx?"&#9679; sending":"-"):"")+'</td><td>'+(s?s.range+" m":"")+'</td><td>'+(s?s.links.length+"/"+(r.riders.length-1)+" <small>"+s.links.map(n=>"#"+n).join(" ")+"</small>":"")+</td><td>'+ago(p.since)+'</td><td class=dim>'+(s?"status "+ago(s.at)+" ago":"no status yet")+'</td></tr>'}).join("")+'</table></div>').join("")||'<div class=box class=dim>Nobody in voice right now.</div>';
-document.getElementById("e").innerHTML='<tr><th>Time</th><th>Server</th><th>#</th><th>Event</th><th></th></tr>'+j.events.map(e=>'<tr><td>'+new Date(e.t).toLocaleTimeString()+'</td><td class=dim>'+esc(e.room)+'</td><td>'+(e.num>0?e.num:"")+'</td><td class='+(e.ev==="join"?"ok":e.ev==="refused"?"off":"")+'>'+e.ev+'</td><td class=dim>'+esc(e.info)+'</td></tr>').join("");
+document.getElementById("r").innerHTML=j.rooms.map(r=>'<h2>'+esc(r.server?r.server.name:"(unknown server)")+' <small>'+esc(r.room)+(r.server&&r.server.track?" - "+esc(r.server.track):"")+'</small></h2><div class=box><table><tr><th>Plugin</th><th>Microphone</th><th>Sending</th><th>Range</th><th>Noise filter</th><th>Links</th><th>Round trip</th><th>Loss</th><th>Since</th><th>Status</th></tr>'+
+r.riders.map(p=>{const s=p.stat;return '<tr><td>'+esc(s?s.ver:"?")+'</td><td class='+(s&&s.mic?"ok":"off")+'>'+(s?(s.mic?"on":"off")+" <small>"+(MODE[s.mode]||"")+"</small>":"?")+'</td><td class='+(s&&s.tx?"ok":"dim")+'>'+(s?(s.tx?"&#9679; sending":"-"):"")+'</td><td>'+(s?s.range+" m":"")+'</td><td>'+(s?(["off","normal","strong"][s.filter]||""):"")+'</td><td>'+(s?s.links+"/"+(r.riders.length-1)+(s.relay?" <small>("+s.relay+" relayed)</small>":""):"")+'</td><td>'+(s&&s.rtt?s.rtt+" ms":"")+'</td><td class='+(s&&s.loss>=5?"off":"")+'>'+(s&&s.links?s.loss+" %":"")+'</td><td>'+ago(p.since)+'</td><td class=dim>'+(s?"status "+ago(s.at)+" ago":"no status yet")+'</td></tr>'}).join("")+'</table></div>').join("")||'<div class="box dim">Nobody in voice right now.</div>';
+document.getElementById("e").innerHTML='<tr><th>Time</th><th>Server</th><th>Event</th><th></th></tr>'+j.events.map(e=>'<tr><td>'+new Date(e.t).toLocaleTimeString()+'</td><td class=dim>'+esc(e.room)+'</td><td class='+(e.ev==="join"?"ok":e.ev==="refused"?"off":"")+'>'+e.ev+'</td><td class=dim>'+esc(e.info)+'</td></tr>').join("");
 }catch(e){document.getElementById("t").textContent="(no answer)"}}
 tick();setInterval(tick,2000);
 </script>`;

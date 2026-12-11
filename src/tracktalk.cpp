@@ -29,7 +29,7 @@
 #include "WebView2.h"
 #include "mxbui_plugin_api.h"
 
-#define PV_VERSION "1.0.10"
+#define PV_VERSION "1.0.11"
 #define PV_VERSION_W L"1.0.0"
 
 // ---------------------------------------------------------------- paths, log
@@ -56,6 +56,7 @@ static std::string Esc(const std::string& s) { std::string o; for (char c : s) {
 struct Cfg {
     int enabled = 1, volume = 100, mic = 100, range = 50, mode = 0, ptt = 'P', muteAll = 0, vad = 50;   // (P and I: free in the game's default controls - V changes the view, F7 shows telemetry)
     int pttPad = 0;                        // push to talk on a controller button instead (XInput button bit, 0 = none)
+    int bgTalk = 0;                        // 1: the microphone may send while another program is in front (default: only with the game in front)
     int micMuted = 0, muteKey = 'M', muteMods = 1, mutePad = 0;
     int filter = 1, echo = 1, agc = 1;     // microphone filters: noise 0 off / 1 normal / 2 strong (+ voice band only), echo cancellation, automatic gain   // own microphone muted (stays until pressed again); the key: Ctrl+M (mods 1 Ctrl, 2 Shift, 4 Alt) or a pad button
     int overlay = 0, overlayKey = 'I';     // card: 0 auto, 1 always, 2 off (the key still opens it)
@@ -71,7 +72,7 @@ static void IniSet(const char* k, int v) { WritePrivateProfileStringA("voice", k
 static void LoadCfg() {
     std::lock_guard<std::mutex> g(g_cfgMx); Cfg d;
     g_cfg.enabled = IniInt("enabled", d.enabled); g_cfg.volume = IniInt("volume", d.volume); g_cfg.mic = IniInt("mic", d.mic);
-    g_cfg.range = std::clamp(IniInt("range", d.range), 10, 100); g_cfg.mode = IniInt("mode", d.mode); g_cfg.ptt = IniInt("ptt_key", d.ptt); g_cfg.pttPad = IniInt("ptt_pad", 0);
+    g_cfg.range = std::clamp(IniInt("range", d.range), 10, 100); g_cfg.mode = IniInt("mode", d.mode); g_cfg.ptt = IniInt("ptt_key", d.ptt); g_cfg.pttPad = IniInt("ptt_pad", 0); g_cfg.bgTalk = IniInt("talk_unfocused", 0) ? 1 : 0;
     g_cfg.muteAll = IniInt("mute_all", d.muteAll); g_cfg.vad = IniInt("vad", d.vad);
     g_cfg.filter = std::clamp(IniInt("filter", d.filter), 0, 2); g_cfg.echo = IniInt("echo", d.echo) ? 1 : 0; g_cfg.agc = IniInt("agc", d.agc) ? 1 : 0;
     g_cfg.micMuted = IniInt("mic_muted", 0) ? 1 : 0; g_cfg.muteKey = IniInt("mute_key", d.muteKey); g_cfg.muteMods = IniInt("mute_mods", d.muteMods) & 7; g_cfg.mutePad = IniInt("mute_pad", 0);
@@ -217,7 +218,7 @@ static std::string Describe() {
     j += "{\"type\":\"note\",\"text\":\"The room is your server: with MXB-UI's Online Services on it comes from there, else TrackTalk asks servers.mxb-mods.com itself "
          "(server name, track, your Steam ID and race number). "
          "The sound goes directly from rider to rider, encrypted. The voice service introduces the riders of a room to each other "
-         "and keeps a short status per rider in memory for its operator (version, microphone on/off, who you are connected to) - "
+         "and keeps an anonymous status per rider in memory for statistics (plugin version, settings, how many links and how good they are - no name, no Steam ID) - "
          "never any sound. Experimental.\"}";
     page(j, "]},{\"id\":\"talking\",\"label\":\"Talking\",\"items\":[");
     j += "{\"type\":\"heading\",\"label\":\"Microphone\"},";
@@ -237,6 +238,8 @@ static std::string Describe() {
          ",\"tooltip\":\"Nobody hears you until you switch it on again - also with the key below\"},";
     j += "{\"type\":\"key\",\"id\":\"mute_key\",\"label\":\"Mute / unmute\",\"text\":\"" + Esc(MuteName(c)) + "\",\"vk\":0,\"pad\":\"" + PadIcon(c.mutePad) +
          "\",\"enabled\":" + (on ? "true" : "false") + ",\"tooltip\":\"A key with Ctrl / Shift / Alt (Ctrl+M) or a controller button - works everywhere in the game\"},";
+    j += std::string("{\"type\":\"toggle\",\"id\":\"talk_unfocused\",\"label\":\"Talk while the game is in the background\",\"value\":") + (c.bgTalk ? "true" : "false") + ",\"enabled\":" + (on && c.mode != 3 ? "true" : "false") +
+         ",\"tooltip\":\"Off: your microphone sends only while the game window is in front - in another program nobody hears you (push to talk, voice activation and always on)\"},";
     j += "{\"type\":\"heading\",\"label\":\"Filters\"},";
     j += "{\"type\":\"choice\",\"id\":\"filter\",\"label\":\"Noise filter\",\"value\":" + std::to_string(c.filter) + ",\"options\":[\"Off\",\"Normal\",\"Strong\"],\"enabled\":" + (on && c.mode != 3 ? "true" : "false") +
          ",\"tooltip\":\"Normal: background noise is suppressed. Strong: also only the voice band goes out (no rumble, wind or hiss). Try it with Hear yourself\"},";
@@ -311,6 +314,7 @@ static void OnUiEvent(int, const char* ev, void*) {
             else if (id == "vad") set(g_cfg.vad, "vad", std::clamp(v, 0, 100));
             else if (id == "mode") set(g_cfg.mode, "mode", std::clamp(v, 0, 3));
             else if (id == "mute_all") set(g_cfg.muteAll, "mute_all", v ? 1 : 0);
+            else if (id == "talk_unfocused") set(g_cfg.bgTalk, "talk_unfocused", v ? 1 : 0);
             else if (id == "filter") set(g_cfg.filter, "filter", std::clamp(v, 0, 2));
             else if (id == "echo") set(g_cfg.echo, "echo", v ? 1 : 0);
             else if (id == "agc") set(g_cfg.agc, "agc", v ? 1 : 0);
@@ -560,17 +564,14 @@ struct EnvDone : Handler<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHand
         return S_OK;
     }
 };
-static std::string OwnName() {   // (the voice service's admin view) the own entry's name, else the profile's rider name
-    std::lock_guard<std::mutex> g(g_meMx); const int n = g_ownNum;
-    auto it = g_names.find(n); return it != g_names.end() ? it->second : g_me.rider;
-}
 // 10 times a second: settings, room token, push-to-talk and positions to the page
 static void Tick() {
     Cfg c; { std::lock_guard<std::mutex> g(g_cfgMx); c = g_cfg; }
     CardTick(c);
     if (!g_ready || !g_wv) return;
     // push to talk only while the game window is in front (a key held in another program never opens the microphone)
-    const bool ptt = c.mode == 0 && GameInFront() && (c.pttPad ? PadDown(c.pttPad) : (c.ptt && (GetAsyncKeyState(c.ptt) & 0x8000) != 0 && !KeysBusy()));   // (key or controller button)
+    const bool away = !c.bgTalk && !GameInFront();   // another program in front: nothing goes out (all microphone modes)
+    const bool ptt = c.mode == 0 && !away && (c.pttPad ? PadDown(c.pttPad) : (c.ptt && (GetAsyncKeyState(c.ptt) & 0x8000) != 0 && !KeysBusy()));   // (key or controller button)
     static ULONGLONG nextIni = 0; static FILETIME iniTime = {};   // settings.ini changed by hand (players without MXB-UI): read again
     if (GetTickCount64() >= nextIni) {
         nextIni = GetTickCount64() + 2000; WIN32_FILE_ATTRIBUTE_DATA a;
@@ -592,8 +593,8 @@ static void Tick() {
         if (!rv.empty()) { std::lock_guard<std::mutex> g(g_meMx); for (auto& kv : g_names) { auto v = rv.find(kv.second); if (v != rv.end()) vols += (vols.empty() ? "\"" : ",\"") + std::to_string(kv.first) + "\":" + std::to_string(v->second); } }
     }
     std::string j = "{\"type\":\"tick\",\"cfg\":{\"enabled\":" + std::to_string(c.enabled) + ",\"volume\":" + std::to_string(c.volume) + ",\"mic\":" + std::to_string(c.mic) +
-                    ",\"range\":" + std::to_string(c.range) + ",\"mode\":" + std::to_string(c.mode) + ",\"muteAll\":" + std::to_string(c.muteAll) + ",\"muted\":" + std::to_string(c.micMuted) + ",\"filter\":" + std::to_string(c.filter) + ",\"echo\":" + std::to_string(c.echo) + ",\"agc\":" + std::to_string(c.agc) + ",\"vad\":" + std::to_string(c.vad) +
-                    ",\"server\":\"" + Esc(c.server) + "\",\"micDevice\":\"" + Esc(c.micDevice) + "\",\"vols\":{" + vols + "}},\"me\":{\"ver\":\"" PV_VERSION "\",\"name\":\"" + Esc(OwnName()) + "\"},\"preview\":" + (g_ui && g_uiH > 0 && g_ui->IsShown(g_uiH) ? "true" : "false") + ",\"loop\":" + (g_loop ? "true" : "false") + ",\"ptt\":" + (ptt ? "true" : "false") + ",\"inEvent\":" + (g_inEvent ? "true" : "false") + ",\"room\":" + (info.empty() ? "null" : info) + ",\"pos\":[";
+                    ",\"range\":" + std::to_string(c.range) + ",\"mode\":" + std::to_string(c.mode) + ",\"muteAll\":" + std::to_string(c.muteAll) + ",\"muted\":" + std::to_string(c.micMuted || away ? 1 : 0) + ",\"away\":" + std::to_string(away ? 1 : 0) + ",\"filter\":" + std::to_string(c.filter) + ",\"echo\":" + std::to_string(c.echo) + ",\"agc\":" + std::to_string(c.agc) + ",\"vad\":" + std::to_string(c.vad) +
+                    ",\"server\":\"" + Esc(c.server) + "\",\"micDevice\":\"" + Esc(c.micDevice) + "\",\"vols\":{" + vols + "}},\"me\":{\"ver\":\"" PV_VERSION "\"},\"preview\":" + (g_ui && g_uiH > 0 && g_ui->IsShown(g_uiH) ? "true" : "false") + ",\"loop\":" + (g_loop ? "true" : "false") + ",\"ptt\":" + (ptt ? "true" : "false") + ",\"inEvent\":" + (g_inEvent ? "true" : "false") + ",\"room\":" + (info.empty() ? "null" : info) + ",\"pos\":[";
     { std::lock_guard<std::mutex> g(g_posMx); char b[160]; bool f = true;
       for (const Pos& p : g_pos) { snprintf(b, sizeof b, "%s[%d,%.2f,%.2f,%.2f,%.1f]", f ? "" : ",", p.num, p.x, p.y, p.z, p.yaw); j += b; f = false; } }
     j += "]}";

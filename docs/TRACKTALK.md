@@ -20,9 +20,9 @@ itself from these positions.
 
 Everyone with TrackTalk on the same game server is in the same voice room. The room is identified by the server you are
 on; a signed room token comes from MXB-UI's Online Services, or – without MXB-UI – from `servers.mxb-mods.com`. A small
-signalling service (`voice.mxb-mods.com`) introduces the riders of a room to each other and keeps a short status per rider
-in memory for its operator (version, microphone on/off, mode, range, who you are connected to; nothing is stored on disk); it
-never hears any voice.
+signalling service (`voice.mxb-mods.com`) introduces the riders of a room to each other and keeps an anonymous status per rider
+in memory for statistics (plugin version, microphone mode and settings, how many links work, their round trip and loss -
+no name, no Steam ID, no race number; nothing is stored on disk); it never hears any voice.
 
 ### Voice: peer to peer, encrypted
 
@@ -53,10 +53,13 @@ Three microphone modes plus listen-only:
 
 | Mode | What it does |
 |---|---|
-| Push to talk | Sends while the key is held (default **P**, or a controller button) and the game window is in front. |
+| Push to talk | Sends while the key is held (default **P**, or a controller button). |
 | Voice activation | Sends while you speak: it listens every 10 ms to the speech band only, follows the noise of your room, ignores clicks and knocks, keeps sending through short pauses between words (0.7 s) and starts 0.1 s early, so the first syllable is not cut off. Threshold: "Voice activation level". |
 | Always on | Sends all the time. |
 | Listen only | Microphone off – you still hear the others. |
+
+In every mode your microphone sends only while the game window is in front: in another program nobody hears you
+(you still hear the others). **Talk while the game is in the background** (Settings, Talking) switches that off.
 
 ### On screen
 
