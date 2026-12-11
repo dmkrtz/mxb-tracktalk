@@ -1,6 +1,6 @@
 /* MXB TrackTalk - read-only API for other MX Bikes plugins (api 1, TrackTalk 0.3.1+)
  *
- * What it is for: show the voice chat in your own plugin - e.g. a track map that draws each rider's hearing radius (a rider hears the others within his own range), marks who is
+ * What it is for: show the voice chat in your own plugin - e.g. a track map that draws each rider's speaking radius (everybody within a rider's range hears him), marks who is
  * talking, who has the microphone off, who is not connected yet. TrackTalk needs no MXB-UI for this.
  *
  * Usage (any thread, as often as you like - it only copies the current state; once per frame is fine):
@@ -24,14 +24,14 @@
  *       "talking": false,             // you are sending right now (push to talk held / voice activation open / always on)
  *       "micOff": false,              // your microphone is off (TrackTalk mode "Listen only" or voice chat disabled)
  *       "muteAll": false,             // you muted everybody
- *       "range": 50                   // your range in metres: riders further away are not heard by you
+ *       "range": 50                   // your range in metres: how far your voice goes - riders further away do not hear you
  *     },
  *     "riders": [                     // everybody else in the voice room of this server (empty unless conn is "connected")
  *       { "num": 7,                   // race number - match it with the game's rider data (RaceAddEntry / RaceClassification)
  *         "name": "Rider",            // the name TrackTalk knows ("" if none)
  *         "status": "voice",          // "voice" (connected, microphone on) | "micOff" | "noLink" (in the room, no connection yet)
  *         "talking": true,            // you hear this rider right now (in range and not muted by you)
- *         "range": 50 }               // this rider's range in metres: how far HE hears (0 = not known yet - older TrackTalk on his side)
+ *         "range": 50 }               // this rider's range in metres: how far HIS voice goes (0 = not known yet - older TrackTalk on his side)
  *     ]
  *   }
  * Riders without TrackTalk are simply not in the list.

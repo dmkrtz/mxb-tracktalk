@@ -33,8 +33,8 @@ Design decisions and why:
   distances itself. Nothing to sync, nothing to cheat with.
 - **Peer to peer instead of a voice server.** Lowest latency, no server bandwidth, end-to-end encryption (DTLS-SRTP).
   The trade-off: without a relay (TURN) a few strict network combinations cannot connect.
-- **Range = hearing radius.** Each rider hears the others within his own range; riders share their ranges so a voice is
-  only sent to riders whose range reaches the speaker (less upload on full servers).
+- **Range = speaking radius.** Each rider decides how far his voice goes; riders share their ranges, and a voice is only
+  sent to riders within the speaker's range (less upload on full servers).
 - **A WebView2 sound engine.** WebRTC, Opus, echo cancellation, noise suppression and HRTF audio come from the browser
   engine that MXB-UI already ships – no native media stack in the plugin.
 - **Loader + core.** The game loads plugins only at its start; the split lets the voice chat update without a restart.

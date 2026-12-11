@@ -29,7 +29,7 @@
 #include "WebView2.h"
 #include "mxbui_plugin_api.h"
 
-#define PV_VERSION "1.0.2"
+#define PV_VERSION "1.0.3"
 #define PV_VERSION_W L"1.0.0"
 
 // ---------------------------------------------------------------- paths, log
@@ -198,7 +198,7 @@ static std::string Describe() {
     j += "{\"type\":\"note\",\"text\":\"Status: " + Esc(st) + (peers > 0 ? " - " + std::to_string(peers) + " rider(s) connected" : "") + "\"},";
     j += "{\"type\":\"heading\",\"label\":\"Sound\"},";
     j += num("volume", "Volume", c.volume, 0, 200, 5, std::to_string(c.volume) + " %", on, "How loud the other riders are") + ",";
-    j += num("range", "Range", c.range, 10, 100, 5, std::to_string(c.range) + " m", on, "Riders further away are not heard") + ",";
+    j += num("range", "Range", c.range, 10, 100, 5, std::to_string(c.range) + " m", on, "How far your voice goes - riders further away do not hear you") + ",";
     j += std::string("{\"type\":\"toggle\",\"id\":\"mute_all\",\"label\":\"Mute everyone\",\"value\":") + (c.muteAll ? "true" : "false") + ",\"enabled\":" + (on ? "true" : "false") + "},";
     j += "{\"type\":\"heading\",\"label\":\"About\"},";
     j += "{\"type\":\"note\",\"text\":\"The room is your server: with MXB-UI's Online Services on it comes from there, else TrackTalk asks servers.mxb-mods.com itself "
