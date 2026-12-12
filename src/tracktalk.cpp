@@ -30,9 +30,10 @@
 #include "WebView2.h"
 #include "mxbui_plugin_api.h"
 
-#define PV_VERSION "1.0.15"
+#define PV_VERSION "1.0.16"
 // updates through MXB-UI (mxbui_plugin_api.h "Updates"): MXB-UI offers TrackTalk's update in its update window and replaces
-// its files; without MXB-UI TrackTalk checks itself (ttupdate.h). Signed with MXB-UI's key (no "key").
+// its files. Updates come ONLY through MXB-UI - without MXB-UI TrackTalk never downloads or installs anything by itself (the
+// player updates it from GitHub / mxb-mods.com). Signed with MXB-UI's key (no "key").
 MXBUI_UPDATE_INFO("{\"id\":\"tracktalk\",\"name\":\"MXB TrackTalk\",\"version\":\"" PV_VERSION "\",\"stable\":\"https://github.com/dmkrtz/mxb-ui/releases/download/updates/tracktalk-update.json\",\"preview\":\"https://github.com/dmkrtz/mxb-ui/releases/download/updates/tracktalk-update-preview.json\",\"files\":[\"mxb_tracktalk.dlo\",\"mxb_tracktalk_data\"]}");
 #define PV_VERSION_W L"1.0.0"
 
@@ -103,9 +104,9 @@ static void WriteDefaults() {
           ";   mute_pad: a controller button instead (see ptt_pad); mic_muted: 1 = muted now.\n"
           "; filter: noise filter 0 off, 1 normal, 2 strong (also only the voice band); echo / agc: echo cancellation / automatic gain 1 on, 0 off.\n"
           "; talk_unfocused: 1 = your microphone may also send while another program is in front (0: only with the game in front).\n"
-          "; without MXB-UI TrackTalk updates itself: auto_update 1 on / 0 off, update_channel 0 Stable / 1 Preview.\n[voice]\n", f);
+          "; updates: through MXB-UI's update window (without MXB-UI: from GitHub / mxb-mods.com).\n[voice]\n", f);
     Cfg d; fprintf(f, "enabled=%d\nvolume=%d\nmic=%d\nrange=%d\nmode=%d\nptt_key=%d\nmute_all=%d\nvad=%d\ncard=%d\ncard_key=%d\nlist=%d\nlist_corner=%d\nlist_size=%d\n", d.enabled, d.volume, d.mic, d.range, d.mode, d.ptt, d.muteAll, d.vad, d.overlay, d.overlayKey, d.list, d.listCorner, d.listSize);
-    fprintf(f, "ptt_pad=%d\nmic_device=\nmute_key=%d\nmute_mods=%d\nmute_pad=%d\nmic_muted=%d\nfilter=%d\necho=%d\nagc=%d\ntalk_unfocused=%d\nauto_update=1\nupdate_channel=0\n",
+    fprintf(f, "ptt_pad=%d\nmic_device=\nmute_key=%d\nmute_mods=%d\nmute_pad=%d\nmic_muted=%d\nfilter=%d\necho=%d\nagc=%d\ntalk_unfocused=%d\n",
             d.pttPad, d.muteKey, d.muteMods, d.mutePad, d.micMuted, d.filter, d.echo, d.agc, d.bgTalk);
     fclose(f);
 }
@@ -356,7 +357,6 @@ static void OnUiEvent(int, const char* ev, void*) {
     g_cfgVer++;
     Publish();
 }
-#include "ttupdate.h"   // (own updates without MXB-UI)
 #include "srvaddr.h"   // (the server's address for the own room request: several servers can share a name)
 // the core of MXB-UI is replaceable (updates) - looked up again every few seconds
 // an export of MXB-UI's core: of the RUNNING core - after an update in the game the old core stays loaded (stopped) and answered
@@ -660,7 +660,7 @@ __declspec(dllexport) int Startup(char* savePath) {
     Log("MXB TrackTalk (proximity voice) %s starting", PV_VERSION);
     if ((g_ui = MXBUI_Load()) != nullptr && (g_uiH = g_ui->Register("tracktalk", "MXB TrackTalk", PV_VERSION, "mxb-mods.com")) > 0) {
         g_ui->SetCallback(g_uiH, OnUiEvent, nullptr); Publish();
-    } else { Log("MXB-UI not found - running on its own (settings: %s, room from the API)", g_ini.c_str()); ttupd::Start(); }   // (updates itself)
+    } else { Log("MXB-UI not found - running on its own (settings: %s, room from the API; updates only through MXB-UI)", g_ini.c_str()); }
     srvaddr::Start();
     g_quit = false;
     g_thread = CreateThread(nullptr, 0, EngineThread, nullptr, 0, &g_threadId);
@@ -673,7 +673,6 @@ __declspec(dllexport) void Shutdown() {
     if (g_ui && g_uiH > 0) { g_ui->SetCallback(g_uiH, nullptr, nullptr); g_ui->Unregister(g_uiH); }
     g_ui = nullptr; g_uiH = 0;
     srvaddr::Stop();
-    ttupd::Stop();
     Log("stopped");
 }
 // SPluginsBikeEvent_t (interface 9): rider name [0], category [344], track ID [444], track name [544], server name [652, 64],
