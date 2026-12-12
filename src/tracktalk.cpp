@@ -30,7 +30,7 @@
 #include "WebView2.h"
 #include "mxbui_plugin_api.h"
 
-#define PV_VERSION "1.0.17"
+#define PV_VERSION "1.0.18"
 // updates through MXB-UI (mxbui_plugin_api.h "Updates"): MXB-UI offers TrackTalk's update in its update window and replaces
 // its files. Updates come ONLY through MXB-UI - without MXB-UI TrackTalk never downloads or installs anything by itself (the
 // player updates it from GitHub / mxb-mods.com). Signed with MXB-UI's key (no "key").
@@ -423,6 +423,7 @@ static bool KeysBusy() {
 // ---------------------------------------------------------------- the room: POST /api/voice/join (always our own - MXB-UI has no part in it)
 static std::mutex g_tokMx; static std::string g_tok, g_tokKey; static long long g_tokExp = 0; static std::atomic<int> g_joinBusy{0};
 static ULONGLONG g_joinNext = 0;
+static std::mutex g_joinedMx; static std::string g_joinedHost;   // the API that gave us a room (empty: in none) - for the leave below
 static std::string JsonEsc(const std::string& s) { std::string o = "\""; for (unsigned char c : s) { if (c == '"' || c == '\\') { o += '\\'; o += (char)c; } else if (c < 0x20) { char t[8]; snprintf(t, sizeof t, "\\u%04x", c); o += t; } else o += (char)c; } return o + "\""; }
 struct JoinJob { std::string host, body, key; };
 static DWORD WINAPI JoinWorker(void* p) {
@@ -445,11 +446,43 @@ static DWORD WINAPI JoinWorker(void* p) {
     if (status == 200 && !tok.empty() && tok.size() < 2048 && exp > 0) {
         std::lock_guard<std::mutex> g(g_tokMx); g_tok = tok; g_tokExp = exp; g_tokKey = j->key;
         Log("room token from the API (own request), valid for %lld s", exp - (long long)time(nullptr));
+        std::lock_guard<std::mutex> g2(g_joinedMx); g_joinedHost = j->host;
     } else {
         Log("voice join: HTTP %d %s", status, JStr(answer.c_str(), "error").c_str());
         g_joinNext = GetTickCount64() + (status == 404 || status == 409 ? 60000 : status == 429 ? 30000 : 20000);
     }
     delete j; g_joinBusy = 0; return 0;
+}
+// Leaving the room: POST /api/voice/leave {"install_id"} - the API frees our race number and stops counting us at once (else after up
+// to 10 min). When the room is no longer needed: the server or track was left, TrackTalk was switched off, the game closes. Best
+// effort - a failure does no harm. wait: the game closes, wait for it (at most 3 s).
+static DWORD WINAPI LeaveWorker(void* p) {
+    std::string* host = (std::string*)p; int status = 0;
+    const std::string body = "{\"install_id\":\"" + InstallId() + "\"}";
+    HINTERNET s = WinHttpOpen(L"MXB-TrackTalk/" PV_VERSION_W, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    HINTERNET c = s ? WinHttpConnect(s, U2W(*host).c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0) : nullptr;
+    HINTERNET r = c ? WinHttpOpenRequest(c, L"POST", L"/api/voice/leave", nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE) : nullptr;
+    if (r) {
+        WinHttpSetTimeouts(r, 2000, 2500, 2500, 2500);
+        if (WinHttpSendRequest(r, L"Content-Type: application/json\r\n", (DWORD)-1L, (LPVOID)body.data(), (DWORD)body.size(), (DWORD)body.size(), 0) && WinHttpReceiveResponse(r, nullptr)) {
+            DWORD code = 0, sz = sizeof code;
+            WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &code, &sz, WINHTTP_NO_HEADER_INDEX);
+            status = (int)code;
+        }
+    }
+    if (r) WinHttpCloseHandle(r); if (c) WinHttpCloseHandle(c); if (s) WinHttpCloseHandle(s);
+    Log("voice leave: %s", status == 200 ? "the race number is free again" : status ? ("HTTP " + std::to_string(status)).c_str() : "no answer (the entry runs out by itself)");
+    delete host; return 0;
+}
+static void LeaveRoom(bool wait) {
+    std::string host;
+    { std::lock_guard<std::mutex> g(g_joinedMx); host.swap(g_joinedHost); }
+    if (host.empty()) return;   // (in no room)
+    { std::lock_guard<std::mutex> g(g_tokMx); g_tok.clear(); g_tokKey.clear(); g_tokExp = 0; }   // (a new room needs a new join)
+    HANDLE h = CreateThread(nullptr, 0, LeaveWorker, new std::string(host), 0, nullptr);
+    if (!h) return;
+    if (wait) WaitForSingleObject(h, 3000);
+    CloseHandle(h);
 }
 // the room for the page: our own token from the API (TrackTalk leads the voice chat on its own, with or without MXB-UI)
 static std::string RoomInfo(const Cfg& c) {
@@ -612,6 +645,7 @@ static void Tick() {
         }
     }
     std::string info = c.enabled && g_inEvent ? RoomInfo(c) : "";
+    if (!(c.enabled && g_inEvent)) LeaveRoom(false);   // (the server was left or TrackTalk switched off: the race number is freed at once)
     {   // diagnosis: riding (the game sends the own bike's telemetry - stops in the pause menu / pits), event, room token
         static int was = -1; const ULONGLONG t = g_telAt;
         const int now3 = (t && GetTickCount64() - t < 1000 ? 1 : 0) | (g_inEvent ? 2 : 0) | (info.empty() ? 0 : 4);
@@ -704,6 +738,7 @@ __declspec(dllexport) int Startup(char* savePath) {
     return 0;
 }
 __declspec(dllexport) void Shutdown() {
+    LeaveRoom(true);   // (the game closes: free the race number - at most 3 s)
     g_quit = true;
     if (g_threadId) PostThreadMessageW(g_threadId, WM_QUIT, 0, 0);
     if (g_thread) { WaitForSingleObject(g_thread, 3000); CloseHandle(g_thread); g_thread = nullptr; }
