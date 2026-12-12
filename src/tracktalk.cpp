@@ -30,7 +30,7 @@
 #include "WebView2.h"
 #include "mxbui_plugin_api.h"
 
-#define PV_VERSION "1.0.16"
+#define PV_VERSION "1.0.17"
 // updates through MXB-UI (mxbui_plugin_api.h "Updates"): MXB-UI offers TrackTalk's update in its update window and replaces
 // its files. Updates come ONLY through MXB-UI - without MXB-UI TrackTalk never downloads or installs anything by itself (the
 // player updates it from GitHub / mxb-mods.com). Signed with MXB-UI's key (no "key").
@@ -59,7 +59,7 @@ static std::string Esc(const std::string& s) { std::string o; for (char c : s) {
 
 // ---------------------------------------------------------------- settings
 struct Cfg {
-    int enabled = 1, volume = 100, mic = 100, range = 50, mode = 0, ptt = 'P', muteAll = 0, vad = 50;   // (P and I: free in the game's default controls - V changes the view, F7 shows telemetry)
+    int enabled = 0, volume = 100, mic = 100, range = 50, mode = 0, ptt = 'P', muteAll = 0, vad = 50;   // (P and I: free in the game's default controls - V changes the view, F7 shows telemetry)
     int pttPad = 0;                        // push to talk on a controller button instead (XInput button bit, 0 = none)
     int bgTalk = 0;                        // 1: the microphone may send while another program is in front (default: only with the game in front)
     int micMuted = 0, muteKey = 'M', muteMods = 1, mutePad = 0;
@@ -104,9 +104,11 @@ static void WriteDefaults() {
           ";   mute_pad: a controller button instead (see ptt_pad); mic_muted: 1 = muted now.\n"
           "; filter: noise filter 0 off, 1 normal, 2 strong (also only the voice band); echo / agc: echo cancellation / automatic gain 1 on, 0 off.\n"
           "; talk_unfocused: 1 = your microphone may also send while another program is in front (0: only with the game in front).\n"
-          "; updates: through MXB-UI's update window (without MXB-UI: from GitHub / mxb-mods.com).\n[voice]\n", f);
+          "; updates: through MXB-UI's update window (without MXB-UI: from GitHub / mxb-mods.com).\n"
+          "; enabled: TrackTalk is off until you switch it on (with MXB-UI: the setup window at the first start, or F8; without: hold the\n"
+          ";   card key - I - on the track for a second). setup_done: 1 = the first-start setup was shown.\n[voice]\n", f);
     Cfg d; fprintf(f, "enabled=%d\nvolume=%d\nmic=%d\nrange=%d\nmode=%d\nptt_key=%d\nmute_all=%d\nvad=%d\ncard=%d\ncard_key=%d\nlist=%d\nlist_corner=%d\nlist_size=%d\n", d.enabled, d.volume, d.mic, d.range, d.mode, d.ptt, d.muteAll, d.vad, d.overlay, d.overlayKey, d.list, d.listCorner, d.listSize);
-    fprintf(f, "ptt_pad=%d\nmic_device=\nmute_key=%d\nmute_mods=%d\nmute_pad=%d\nmic_muted=%d\nfilter=%d\necho=%d\nagc=%d\ntalk_unfocused=%d\n",
+    fprintf(f, "ptt_pad=%d\nmic_device=\nmute_key=%d\nmute_mods=%d\nmute_pad=%d\nmic_muted=%d\nfilter=%d\necho=%d\nagc=%d\ntalk_unfocused=%d\nsetup_done=0\n",
             d.pttPad, d.muteKey, d.muteMods, d.mutePad, d.micMuted, d.filter, d.echo, d.agc, d.bgTalk);
     fclose(f);
 }
@@ -202,6 +204,7 @@ static std::vector<ApiRider> g_apiRiders;   // (g_roomMx)
 static std::atomic<int> g_apiConn{0}; static std::atomic<bool> g_apiTalking{false};
 static const MXBUI_Api* g_ui = nullptr; static int g_uiH = 0;
 static std::mutex g_stMx; static std::string g_status = "Starting ..."; static int g_peers = 0;
+static std::atomic<bool> g_setup{false};   // the first-start setup page is open (settings.ini setup_done=0)
 static std::atomic<int> g_meter{-1}; static std::atomic<bool> g_meterOn{false}; static std::string g_meterErr;   // live microphone level (settings preview)
 static std::string Describe() {
     Cfg c; { std::lock_guard<std::mutex> g(g_cfgMx); c = g_cfg; }
@@ -214,7 +217,32 @@ static std::string Describe() {
     };
     // three pages: General (on / off, sound, about), Talking (microphone, push to talk), HUD (voice list, card)
     auto page = [](std::string& j, const char* next) { if (!j.empty() && j.back() == ',') j.pop_back(); j += next; };
-    std::string j = "{\"pages\":[{\"id\":\"voice\",\"label\":\"General\",\"items\":[";
+    std::string j = "{\"pages\":[";
+    if (g_setup) {   // first start with MXB-UI: what TrackTalk is, switch it on, choose the microphone and how to talk - then Done
+        j += "{\"id\":\"setup\",\"label\":\"Setup\",\"items\":[";
+        j += "{\"type\":\"heading\",\"label\":\"Welcome to MXB TrackTalk\"},";
+        j += "{\"type\":\"note\",\"text\":\"Talk to the riders near you on the same server - the closer they are, the louder. It is off until you switch it on here.\"},";
+        j += std::string("{\"type\":\"toggle\",\"id\":\"enabled\",\"label\":\"TrackTalk (proximity voice)\",\"value\":") + (on ? "true" : "false") + "},";
+        j += "{\"type\":\"choice\",\"id\":\"mode\",\"label\":\"Microphone\",\"value\":" + std::to_string(c.mode) + ",\"options\":[\"Push to talk\",\"Voice activation\",\"Always on\",\"Off (listen only)\"],\"enabled\":" + (on ? "true" : "false") + "},";
+        j += "{\"type\":\"key\",\"id\":\"ptt_key\",\"label\":\"Push to talk\",\"text\":\"" + Esc(PttName(c)) + "\",\"vk\":" + std::to_string(c.pttPad ? 0 : c.ptt) +
+             ",\"pad\":\"" + PadIcon(c.pttPad) + "\",\"enabled\":" + (on && c.mode == 0 ? "true" : "false") + ",\"tooltip\":\"A key or a controller button\"},";
+        {
+            std::vector<std::string> devs; { std::lock_guard<std::mutex> g(g_devMx); devs = g_devices; }
+            int sel = 0; std::string opts = "\"Windows default\"";
+            for (size_t i = 0; i < devs.size(); i++) { opts += ",\"" + Esc(devs[i]) + "\""; if (devs[i] == c.micDevice) sel = (int)i + 1; }
+            if (!c.micDevice.empty() && !sel) { opts += ",\"" + Esc(c.micDevice) + " (not connected)\""; sel = (int)devs.size() + 1; }
+            j += "{\"type\":\"choice\",\"id\":\"mic_device\",\"label\":\"Microphone device\",\"style\":\"dropdown\",\"value\":" + std::to_string(sel) + ",\"options\":[" + opts + "],\"enabled\":" + (on && c.mode != 3 ? "true" : "false") + "},";
+        }
+        {
+            const int lv = g_meter; std::string t;
+            { std::lock_guard<std::mutex> g(g_stMx); t = !on ? std::string("Off") : !g_meterErr.empty() ? g_meterErr : lv < 0 ? "starting the microphone ..." : std::to_string(lv) + " %"; }
+            j += "{\"type\":\"meter\",\"id\":\"meter\",\"label\":\"Microphone level (live)\",\"value\":" + std::to_string(lv < 0 || !on ? 0 : lv) + ",\"on\":" + (g_meterOn ? "true" : "false") + ",\"text\":\"" + Esc(t) + "\"},";
+        }
+        j += "{\"type\":\"note\",\"text\":\"The sound goes from rider to rider, encrypted. More (volume, range, filters, the voice list): the other pages, any time with F8 > MXB TrackTalk.\"},";
+        j += "{\"type\":\"button\",\"id\":\"setup_done\",\"label\":\"Done\"}";
+        j += "]},";
+    }
+    j += "{\"id\":\"voice\",\"label\":\"General\",\"items\":[";
     j += std::string("{\"type\":\"toggle\",\"id\":\"enabled\",\"label\":\"TrackTalk (proximity voice)\",\"value\":") + (on ? "true" : "false") +
          ",\"tooltip\":\"Talk to the riders near you on the same server (experimental)\"},";
     j += "{\"type\":\"note\",\"text\":\"Status: " + Esc(st) + (peers > 0 ? " - " + std::to_string(peers) + " rider(s) connected" : "") + "\"},";
@@ -306,8 +334,15 @@ static std::string JStr(const char* ev, const char* key) {
     std::string k = std::string("\"") + key + "\":\""; const char* p = strstr(ev, k.c_str()); if (!p) return ""; p += k.size();
     const char* e = strchr(p, '"'); return e ? std::string(p, e - p) : "";
 }
+static void SetupDone(const char* why) {
+    if (!g_setup) return;
+    g_setup = false; IniSet("setup_done", 1);
+    Log("first-start setup: %s (TrackTalk %s)", why, g_cfg.enabled ? "on" : "off");
+}
 static void OnUiEvent(int, const char* ev, void*) {
     const std::string type = JStr(ev, "type"), id = JStr(ev, "id");
+    if (type == "press" && id == "setup_done") { SetupDone("done"); g_cfgVer++; Publish(); return; }
+    if (type == "close" && g_setup) { SetupDone("window closed"); g_cfgVer++; Publish(); return; }
     std::string rvName;   // (volume per rider: the name of the rider with that number - looked up before g_cfgMx)
     if (type == "set" && id.compare(0, 3, "rv_") == 0) { std::lock_guard<std::mutex> g(g_meMx); auto it = g_names.find(atoi(id.c_str() + 3)); if (it != g_names.end()) rvName = it->second; }
     {
@@ -655,11 +690,13 @@ __declspec(dllexport) int Startup(char* savePath) {
     if (GetFileAttributesA(g_ini.c_str()) == INVALID_FILE_ATTRIBUTES)   // (the settings of the test builds before the rename - "proxvoice")
         CopyFileA((sp + "proxvoice\\settings.ini").c_str(), g_ini.c_str(), TRUE);
     WriteDefaults(); LoadCfg(); LoadRiderVol();
+    g_setup = IniInt("setup_done", 1) == 0;   // (only a new installation: older settings files have no setup_done)
     g_testNoName = IniInt("test_no_name", 0) != 0;   // (test only: find the own race number by the position, not the name)
     LoadFontAdvances(FN_BOLD, g_dataFolder + L"fonts\\Inter-SemiBold.fnt"); LoadFontAdvances(FN_REG, g_dataFolder + L"fonts\\Inter-Regular.fnt");   // (voice list: exact name widths)
     Log("MXB TrackTalk (proximity voice) %s starting", PV_VERSION);
     if ((g_ui = MXBUI_Load()) != nullptr && (g_uiH = g_ui->Register("tracktalk", "MXB TrackTalk", PV_VERSION, "mxb-mods.com")) > 0) {
         g_ui->SetCallback(g_uiH, OnUiEvent, nullptr); Publish();
+        if (g_setup && g_ui->version >= 2 && g_ui->ShowWindow) { g_ui->ShowWindow(g_uiH, "setup"); Log("first start: the setup window is asked from MXB-UI"); }
     } else { Log("MXB-UI not found - running on its own (settings: %s, room from the API; updates only through MXB-UI)", g_ini.c_str()); }
     srvaddr::Start();
     g_quit = false;
