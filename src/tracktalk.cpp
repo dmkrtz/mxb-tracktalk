@@ -30,7 +30,10 @@
 #include "WebView2.h"
 #include "mxbui_plugin_api.h"
 
-#define PV_VERSION "1.0.14"
+#define PV_VERSION "1.0.15"
+// updates through MXB-UI (mxbui_plugin_api.h "Updates"): MXB-UI offers TrackTalk's update in its update window and replaces
+// its files; without MXB-UI TrackTalk checks itself (ttupdate.h). Signed with MXB-UI's key (no "key").
+MXBUI_UPDATE_INFO("{\"id\":\"tracktalk\",\"name\":\"MXB TrackTalk\",\"version\":\"" PV_VERSION "\",\"stable\":\"https://github.com/dmkrtz/mxb-ui/releases/download/updates/tracktalk-update.json\",\"preview\":\"https://github.com/dmkrtz/mxb-ui/releases/download/updates/tracktalk-update-preview.json\",\"files\":[\"mxb_tracktalk.dlo\",\"mxb_tracktalk_data\"]}");
 #define PV_VERSION_W L"1.0.0"
 
 // ---------------------------------------------------------------- paths, log

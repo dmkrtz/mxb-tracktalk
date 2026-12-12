@@ -221,6 +221,9 @@ __declspec(dllexport) int TrackTalk_State(char* buf, int size) {
 __declspec(dllexport) int TrackTalk_LoaderVersion() { return TTL_VERSION; }
 // MXB-UI's updater after the player installed an update: a new core is taken at once, also in an event (else only in the menus)
 __declspec(dllexport) void TrackTalk_Reload() { g_force = true; LogL("reload requested (update installed)"); }
+// MXB-UI replaced TrackTalk's files (its update window - mxbui_plugin_api.h "Updates"): the new core at once
+// returns 0: TrackTalk takes it over while the game runs (hotload) - a new loader itself is a new .dlo: MXB-UI asks for the restart
+__declspec(dllexport) int MXBUI_UpdateApplied(const char*) { TrackTalk_Reload(); return 0; }
 }
 BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) { g_self = h; DisableThreadLibraryCalls(h); }
