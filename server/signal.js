@@ -95,7 +95,11 @@ function onMessage(c, text) {
     if (m.type === "refresh") { if (c.room === v.room && c.num === v.num) c.exp = v.exp; else c.err("token"); return; }
     leave(c);
     let r = rooms.get(v.room); if (!r) { r = new Map(); rooms.set(v.room, r); }
-    const old = r.get(v.num); if (old && old !== c) { old.err("replaced"); leave(old); old.close(); }
+    const old = r.get(v.num);
+    // the race number is held: only the same rider (same Steam ID in the token) may take it over - a rejoin after a crash. Anyone
+    // else is refused instead of kicking the rider out and listening in (a token's number is not proof of whose it is)
+    if (old && old !== c && old.guid && v.guid && old.guid !== v.guid) { event(v.room, v.num, "refused", "number in use"); return c.err("number in use"); }
+    if (old && old !== c) { old.err("replaced"); leave(old); old.close(); }
     if (r.size >= MAX_ROOM) { event(v.room, v.num, "refused", "full"); return c.err("full"); }
     c.room = v.room; c.num = v.num; c.exp = v.exp; c.guid = v.guid || ""; c.since = Date.now(); c.stat = null;   // (Steam ID: shown in the admin view for abuse reports)
     event(v.room, v.num, "join", old && old !== c ? "replaced an older connection" : "");
