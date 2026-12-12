@@ -90,8 +90,8 @@ while the game runs. A new core is taken over **only in the menus, never during 
 installs an MXB-UI update himself. Only a new loader needs a game restart (MXB-UI then shows "Restart MX Bikes").
 
 **Updates:** with MXB-UI, TrackTalk is offered in MXB-UI's update window (its own line with a tick, signed package
-`tracktalk-update(-preview).json` - MXB-UI's channel Stable / Preview). Without MXB-UI TrackTalk checks itself (`auto_update` in
-settings.ini).
+`tracktalk-update(-preview).json` - MXB-UI's channel Stable / Preview). Updates come only through MXB-UI: without MXB-UI
+TrackTalk never downloads or installs anything by itself - get a new version from GitHub or mxb-mods.com.
 
 ## API for other plugins
 
