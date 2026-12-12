@@ -7,8 +7,8 @@ const crypto = require("crypto");
 const path = require("path");
 const SECRET = crypto.randomBytes(32).toString("hex"), PORT = 18790 + Math.floor(Math.random() * 1000);
 const b64u = (b) => Buffer.from(b).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-function token(room, num, exp, secret) {
-  const j = { room, guid: "FF0110000100000" + String(num).padStart(3, "0"), num, exp: exp || Math.floor(Date.now() / 1000) + 600 };
+function token(room, num, exp, secret, guid) {
+  const j = { room, guid: guid || "FF0110000100000" + String(num).padStart(3, "0"), num, exp: exp || Math.floor(Date.now() / 1000) + 600 };
   return b64u(JSON.stringify(j)) + "." + b64u(crypto.createHmac("sha256", secret || SECRET).update(`${j.room}|${j.guid}|${j.num}|${j.exp}`).digest());
 }
 const srv = spawn(process.execPath, [path.join(__dirname, "signal.js"), "--port", String(PORT), "--admin-port", String(PORT + 1)], { env: { ...process.env, VOICE_TOKEN_SECRET: SECRET, VOICE_TURN_URLS: "turn:127.0.0.1:3478?transport=udp", VOICE_TURN_SECRET: "test-turn" }, stdio: ["ignore", "pipe", "inherit"] });
@@ -48,6 +48,13 @@ srv.stdout.once("data", async () => {
     ok(a.got.some((m) => m.type === "peer-leave" && m.num === 19), "leave announced");
     const h = await (await fetch(`http://127.0.0.1:${PORT}/healthz`)).json();
     ok(h.ok && h.rooms === 2 && h.peers === 2, "healthz counts rooms and riders");
+    // a race number held by another rider: refused, the rider stays; the same rider again (same Steam ID): takes it over
+    const f = client(), g = client(); await Promise.all([f.open, g.open]);
+    f.send({ type: "join", token: token("1.2.3.4:54210", 280, 0, null, "FF011000019999999") }); await wait(150);
+    ok(f.got[0] && f.got[0].error === "number in use" && !a.got.some((m) => m.type === "error"), "another Steam ID cannot take a held number");
+    g.send({ type: "join", token: token("1.2.3.4:54210", 280) }); await wait(150);
+    ok(g.got[0] && g.got[0].type === "welcome" && a.got.some((m) => m.type === "error" && m.error === "replaced"), "the same rider takes his number back (rejoin)");
+    f.ws.close(); g.ws.close();
     [a, b, c, d, e].forEach((x) => x.ws.close());
   } catch (err) { console.log("FAIL exception " + err); fails++; }
   srv.kill(); console.log(fails ? `${fails} FAILED` : "all passed"); process.exit(fails ? 1 : 0);
