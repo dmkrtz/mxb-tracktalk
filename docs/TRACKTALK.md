@@ -89,6 +89,10 @@ TrackTalk is **hot-swappable** (since 0.4.0): the loader runs a private copy of 
 while the game runs. A new core is taken over **only in the menus, never during a race** – or at once when the player
 installs an MXB-UI update himself. Only a new loader needs a game restart (MXB-UI then shows "Restart MX Bikes").
 
+**Updates:** with MXB-UI, TrackTalk is offered in MXB-UI's update window (its own line with a tick, signed package
+`tracktalk-update(-preview).json` - MXB-UI's channel Stable / Preview). Without MXB-UI TrackTalk checks itself (`auto_update` in
+settings.ini).
+
 ## API for other plugins
 
 TrackTalk exports one function that any MX Bikes plugin can call to read the voice state: who is connected, who is
