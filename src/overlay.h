@@ -59,6 +59,17 @@ static void CardTick(const Cfg& c) {
         downWas = down;
     }
     if (keyNow && !keyWas && g_inEvent) g_pinned = !g_pinned;
+    {   // held for a second: TrackTalk on / off - the way to switch it on without MXB-UI (it is off on a new installation)
+        static ULONGLONG pressAt = 0; static bool longDone = false;
+        if (keyNow && !keyWas) { pressAt = now; longDone = false; }
+        if (keyNow && !longDone && g_inEvent && now - pressAt >= 1000) {
+            longDone = true; g_pinned = true;
+            int on; { std::lock_guard<std::mutex> g(g_cfgMx); g_cfg.enabled = !g_cfg.enabled; on = g_cfg.enabled; IniSet("enabled", on); }
+            if (g_setup) SetupDone(on ? "switched on with the card key" : "switched off with the card key");
+            Log("TrackTalk %s (card key held)", on ? "switched on" : "switched off");
+            g_cfgVer++; Publish();
+        }
+    }
     {   // mute / unmute (Ctrl+M or a pad button): always while the game is in front - also in the pause menu, the pits, while typing
         // (Ctrl+M types nothing), not only on the track
         static bool muteWas = false;
@@ -108,7 +119,7 @@ static void CardTick(const Cfg& c) {
         for (int n : h.speaking) { if (k.rows.size() >= 4) break; auto it = g_names.find(n); k.rows.push_back("#" + std::to_string(n) + "  " + (it != g_names.end() ? it->second : std::string())); }
     }
     if (h.conn == 2 && k.rows.empty() && h.nearby > 0) k.rows.push_back(std::to_string(h.nearby) + (h.nearby == 1 ? " rider" : " riders") + " in range");
-    if (g_pinned) k.hint = KeyName(c.overlayKey) + " close  \xc2\xb7  + / - range" + (g_ui ? "  \xc2\xb7  settings: F8" : "");
+    if (g_pinned) k.hint = KeyName(c.overlayKey) + " close  \xc2\xb7  hold " + KeyName(c.overlayKey) + ": " + (c.enabled ? "off" : "on") + "  \xc2\xb7  + / - range" + (g_ui ? "  \xc2\xb7  F8" : "");
     if (g_pinned && !g_ui) { k.hint2 = "Settings: tracktalk\\settings.ini"; k.hint3 = "or get MXB-UI: settings in the game"; }
     // to MXB-UI (it draws in the theme) - or ourselves
     std::string j = std::string("{\"visible\":") + (vis ? "true" : "false") + ",\"title\":\"TrackTalk\",\"icon\":\"mic\",\"badge\":{\"text\":" + JE(k.badge) +

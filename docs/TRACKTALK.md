@@ -89,6 +89,9 @@ TrackTalk is **hot-swappable** (since 0.4.0): the loader runs a private copy of 
 while the game runs. A new core is taken over **only in the menus, never during a race** – or at once when the player
 installs an MXB-UI update himself. Only a new loader needs a game restart (MXB-UI then shows "Restart MX Bikes").
 
+**Off until switched on:** on a new installation TrackTalk is off. With MXB-UI its setup window opens once at the first start
+(main menu); later: F8 > MXB TrackTalk. Without MXB-UI: hold the card key (I) on the track for a second - on / off.
+
 **Updates:** with MXB-UI, TrackTalk is offered in MXB-UI's update window (its own line with a tick, signed package
 `tracktalk-update(-preview).json` - MXB-UI's channel Stable / Preview). Updates come only through MXB-UI: without MXB-UI
 TrackTalk never downloads or installs anything by itself - get a new version from GitHub or mxb-mods.com.
