@@ -40,7 +40,7 @@ are shown as "no link".)
 
 ### Range: who hears whom
 
-- Every rider has a **range** (10–100 m, setting "Range": *riders further away do not hear you*). It is the rider's
+- Every rider has a **range** (5–50 m, default 30 m, setting "Range": *riders further away do not hear you*). It is the rider's
   **speaking** radius: everybody within your range hears you – you decide how far your voice goes.
 - Each listener sets volume and 3D direction from the game's positions (HRTF panning, linear fade from 3 m out to the
   range). Beyond the range a rider is silent.
