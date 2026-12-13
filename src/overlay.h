@@ -17,7 +17,7 @@ static std::mutex g_hudMx; static HudState g_hud;
 // what is drawn (engine thread writes, game thread draws)
 struct Card {
     bool visible = false; std::string badge; int tone = 0;   // tone: 0 off, 1 warn, 2 on
-    int range = 50, rmin = 10, rmax = 100; std::string key, keyText; bool keyActive = false; bool keyIsMic = false;
+    int range = 30, rmin = kRangeMin, rmax = kRangeMax; std::string key, keyText; bool keyActive = false; bool keyIsMic = false;
     std::vector<std::string> rows; std::string hint, hint2, hint3;
 };
 static std::mutex g_cardMx; static Card g_card; static std::atomic<bool> g_uiDraws{false};
@@ -94,7 +94,7 @@ static void CardTick(const Cfg& c) {
         if ((GetAsyncKeyState(VK_OEM_PLUS) & 0x8000) || (GetAsyncKeyState(VK_ADD) & 0x8000)) d = 5;
         if ((GetAsyncKeyState(VK_OEM_MINUS) & 0x8000) || (GetAsyncKeyState(VK_SUBTRACT) & 0x8000)) d = -5;
         if (d) {
-            { std::lock_guard<std::mutex> g(g_cfgMx); g_cfg.range = std::clamp(g_cfg.range + d, 10, 100); IniSet("range", g_cfg.range); }
+            { std::lock_guard<std::mutex> g(g_cfgMx); g_cfg.range = std::clamp(g_cfg.range + d, kRangeMin, kRangeMax); IniSet("range", g_cfg.range); }
             g_cfgVer++; Publish(); nextStep = now + 150;
         }
     }
@@ -124,11 +124,21 @@ static void CardTick(const Cfg& c) {
     // to MXB-UI (it draws in the theme) - or ourselves
     std::string j = std::string("{\"visible\":") + (vis ? "true" : "false") + ",\"title\":\"TrackTalk\",\"icon\":\"mic\",\"badge\":{\"text\":" + JE(k.badge) +
         ",\"tone\":\"" + (k.tone == 2 ? "on" : k.tone == 1 ? "warn" : "off") + "\"},\"slider\":{\"label\":\"Voice range\",\"value\":" + std::to_string(k.range) +
-        ",\"min\":10,\"max\":100,\"unit\":\"m\"},\"key\":{\"key\":" + JE(k.key) + ",\"vk\":" + std::to_string(c.mode == 0 && !c.pttPad ? c.ptt : 0) + ",\"pad\":\"" + (c.mode == 0 ? PadIcon(c.pttPad) : "") + "\",\"text\":" + JE(k.keyText) + ",\"active\":" + (k.keyActive ? "true" : "false") +
+        ",\"min\":" + std::to_string(kRangeMin) + ",\"max\":" + std::to_string(kRangeMax) + ",\"unit\":\"m\"},\"key\":{\"key\":" + JE(k.key) + ",\"vk\":" + std::to_string(c.mode == 0 && !c.pttPad ? c.ptt : 0) + ",\"pad\":\"" + (c.mode == 0 ? PadIcon(c.pttPad) : "") + "\",\"text\":" + JE(k.keyText) + ",\"active\":" + (k.keyActive ? "true" : "false") +
         ",\"icon\":\"" + (k.keyIsMic ? "mic" : "") + "\"},\"rows\":[";
     for (size_t i = 0; i < k.rows.size(); i++) j += std::string(i ? "," : "") + "{\"icon\":\"speaker\",\"text\":" + JE(k.rows[i]) + "}";
     j += "],\"hint\":" + JE(k.hint);
-    if (c.enabled && g_ownNum > 0) j += ",\"map\":{\"num\":" + std::to_string((int)g_ownNum) + ",\"range\":" + std::to_string(c.range) + "}";   // (MXB-UI: range ring on its TAB map)
+    if (c.enabled && g_ownNum > 0) {   // (MXB-UI: range ring on its TAB map, its "Mic" column: who is in the voice room, who you muted)
+        j += ",\"map\":{\"num\":" + std::to_string((int)g_ownNum) + ",\"range\":" + std::to_string(c.range) + ",\"min\":" + std::to_string(kRangeMin) + ",\"max\":" + std::to_string(kRangeMax) + ",\"voice\":[";
+        std::vector<int> room; { std::lock_guard<std::mutex> g(g_roomMx); room = g_room; }
+        std::map<int, std::string> names; { std::lock_guard<std::mutex> g(g_meMx); names = g_names; }
+        std::map<std::string, int> vols; { std::lock_guard<std::mutex> g(g_cfgMx); vols = g_riderVol; }
+        for (size_t i = 0; i < room.size(); i++) j += std::string(i ? "," : "") + std::to_string(room[i]);
+        j += "],\"muted\":[";
+        bool first = true;
+        for (auto& kv : names) { auto v = vols.find(kv.second); if (v != vols.end() && v->second == 0) { j += std::string(first ? "" : ",") + std::to_string(kv.first); first = false; } }
+        j += "]}";
+    }
     j += "}";
     static std::string sent; static ULONGLONG sentAt = 0; static bool uiAt = false;
     FnPluginHud fn = FindPluginHud();

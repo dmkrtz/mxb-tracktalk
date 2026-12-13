@@ -30,7 +30,7 @@
 #include "WebView2.h"
 #include "mxbui_plugin_api.h"
 
-#define PV_VERSION "1.0.19"
+#define PV_VERSION "1.0.20"
 // updates through MXB-UI (mxbui_plugin_api.h "Updates"): MXB-UI offers TrackTalk's update in its update window and replaces
 // its files. Updates come ONLY through MXB-UI - without MXB-UI TrackTalk never downloads or installs anything by itself (the
 // player updates it from GitHub / mxb-mods.com). Signed with MXB-UI's key (no "key").
@@ -58,8 +58,10 @@ static std::string W2U(const std::wstring& w) { int n = WideCharToMultiByte(CP_U
 static std::string Esc(const std::string& s) { std::string o; for (char c : s) { if (c == '"' || c == '\\') o += '\\'; if ((unsigned char)c < 0x20) continue; o += c; } return o; }
 
 // ---------------------------------------------------------------- settings
+// voice range in metres: 5 to 50 (the owner 2026-12-14 - further than 50 m is no "proximity" chat any more); 30 to start
+static const int kRangeMin = 5, kRangeMax = 50;
 struct Cfg {
-    int enabled = 0, volume = 100, mic = 100, range = 50, mode = 0, ptt = 'P', muteAll = 0, vad = 50;   // (P and I: free in the game's default controls - V changes the view, F7 shows telemetry)
+    int enabled = 0, volume = 100, mic = 100, range = 30, mode = 0, ptt = 'P', muteAll = 0, vad = 50;   // (P and I: free in the game's default controls - V changes the view, F7 shows telemetry)
     int pttPad = 0;                        // push to talk on a controller button instead (XInput button bit, 0 = none)
     int bgTalk = 0;                        // 1: the microphone may send while another program is in front (default: only with the game in front)
     int micMuted = 0, muteKey = 'M', muteMods = 1, mutePad = 0;
@@ -77,7 +79,7 @@ static void IniSet(const char* k, int v) { WritePrivateProfileStringA("voice", k
 static void LoadCfg() {
     std::lock_guard<std::mutex> g(g_cfgMx); Cfg d;
     g_cfg.enabled = IniInt("enabled", d.enabled); g_cfg.volume = IniInt("volume", d.volume); g_cfg.mic = IniInt("mic", d.mic);
-    g_cfg.range = std::clamp(IniInt("range", d.range), 10, 100); g_cfg.mode = IniInt("mode", d.mode); g_cfg.ptt = IniInt("ptt_key", d.ptt); g_cfg.pttPad = IniInt("ptt_pad", 0); g_cfg.bgTalk = IniInt("talk_unfocused", 0) ? 1 : 0;
+    g_cfg.range = std::clamp(IniInt("range", d.range), kRangeMin, kRangeMax); g_cfg.mode = IniInt("mode", d.mode); g_cfg.ptt = IniInt("ptt_key", d.ptt); g_cfg.pttPad = IniInt("ptt_pad", 0); g_cfg.bgTalk = IniInt("talk_unfocused", 0) ? 1 : 0;
     g_cfg.muteAll = IniInt("mute_all", d.muteAll); g_cfg.vad = IniInt("vad", d.vad);
     g_cfg.filter = std::clamp(IniInt("filter", d.filter), 0, 2); g_cfg.echo = IniInt("echo", d.echo) ? 1 : 0; g_cfg.agc = IniInt("agc", d.agc) ? 1 : 0;
     g_cfg.micMuted = IniInt("mic_muted", 0) ? 1 : 0; g_cfg.muteKey = IniInt("mute_key", d.muteKey); g_cfg.muteMods = IniInt("mute_mods", d.muteMods) & 7; g_cfg.mutePad = IniInt("mute_pad", 0);
@@ -95,7 +97,7 @@ static void WriteDefaults() {
           "; mode: 0 push to talk, 1 voice activation, 2 always on, 3 off (listen only). ptt_key: Windows key code (80 = P);\n"
           ";   ptt_pad: a controller button instead (XInput: 4096 A, 8192 B, 16384 X, 32768 Y, 256 LB, 512 RB; 0 = the key).\n"
           "; mic_device: the microphone's name as Windows shows it (empty = the Windows default).\n"
-          "; volume / mic: 0-200 %, range: 10-100 m, vad: 0-100 (higher = speak louder).\n"
+          "; volume / mic: 0-200 %, range: 5-50 m, vad: 0-100 (higher = speak louder).\n"
           "; card (the TrackTalk panel while riding): 0 auto (on changes / talking), 1 always, 2 off. card_key: opens / closes it (73 = I),\n"
           ";   while it is open + and - change the range.\n"
           "; list: the voice list (who you hear, who speaks, your microphone) 1 on / 0 off; list_corner: 0 top left, 1 top right,\n"
@@ -248,7 +250,7 @@ static std::string Describe() {
     j += "{\"type\":\"note\",\"text\":\"Status: " + Esc(st) + (peers > 0 ? " - " + std::to_string(peers) + " rider(s) connected" : "") + "\"},";
     j += "{\"type\":\"heading\",\"label\":\"Sound\"},";
     j += num("volume", "Volume", c.volume, 0, 200, 5, std::to_string(c.volume) + " %", on, "How loud the other riders are") + ",";
-    j += num("range", "Range", c.range, 10, 100, 5, std::to_string(c.range) + " m", on, "How far your voice goes - riders further away do not hear you") + ",";
+    j += num("range", "Range", c.range, kRangeMin, kRangeMax, 5, std::to_string(c.range) + " m", on, "How far your voice goes - riders further away do not hear you") + ",";
     j += std::string("{\"type\":\"toggle\",\"id\":\"mute_all\",\"label\":\"Mute everyone\",\"value\":") + (c.muteAll ? "true" : "false") + ",\"enabled\":" + (on ? "true" : "false") + "},";
     j += "{\"type\":\"heading\",\"label\":\"About\"},";
     j += "{\"type\":\"note\",\"text\":\"The room is your server: TrackTalk asks servers.mxb-mods.com for it "
@@ -353,7 +355,7 @@ static void OnUiEvent(int, const char* ev, void*) {
             if (id == "enabled") set(g_cfg.enabled, "enabled", v ? 1 : 0);
             else if (id == "volume") set(g_cfg.volume, "volume", std::clamp(v, 0, 200));
             else if (id == "mic") set(g_cfg.mic, "mic", std::clamp(v, 0, 200));
-            else if (id == "range") set(g_cfg.range, "range", std::clamp(v, 10, 100));
+            else if (id == "range") set(g_cfg.range, "range", std::clamp(v, kRangeMin, kRangeMax));
             else if (id == "vad") set(g_cfg.vad, "vad", std::clamp(v, 0, 100));
             else if (id == "mode") set(g_cfg.mode, "mode", std::clamp(v, 0, 3));
             else if (id == "mute_all") set(g_cfg.muteAll, "mute_all", v ? 1 : 0);
