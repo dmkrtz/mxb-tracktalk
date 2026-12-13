@@ -30,7 +30,7 @@
 #include "WebView2.h"
 #include "mxbui_plugin_api.h"
 
-#define PV_VERSION "1.0.18"
+#define PV_VERSION "1.0.19"
 // updates through MXB-UI (mxbui_plugin_api.h "Updates"): MXB-UI offers TrackTalk's update in its update window and replaces
 // its files. Updates come ONLY through MXB-UI - without MXB-UI TrackTalk never downloads or installs anything by itself (the
 // player updates it from GitHub / mxb-mods.com). Signed with MXB-UI's key (no "key").
@@ -449,7 +449,7 @@ static DWORD WINAPI JoinWorker(void* p) {
         std::lock_guard<std::mutex> g2(g_joinedMx); g_joinedHost = j->host;
     } else {
         Log("voice join: HTTP %d %s", status, JStr(answer.c_str(), "error").c_str());
-        g_joinNext = GetTickCount64() + (status == 404 || status == 409 ? 60000 : status == 429 ? 30000 : 20000);
+        g_joinNext = GetTickCount64() + (status == 404 || status == 409 ? 30000 : status == 429 ? 30000 : 20000);
     }
     delete j; g_joinBusy = 0; return 0;
 }
@@ -507,7 +507,10 @@ static std::string RoomInfo(const Cfg& c) {
             g_joinNext = now + 15000;   // (the API takes 4 a minute)
             JoinJob* j = new JoinJob{c.api, "{\"format\":1,\"install_id\":\"" + InstallId() + "\",\"client\":\"tracktalk/" PV_VERSION "\",\"guid\":" + JsonEsc(me.guid) +
                 ",\"name\":" + JsonEsc(me.rider) + ",\"num\":" + std::to_string(num) + ",\"server\":{\"name\":" + JsonEsc(me.server) + ",\"track\":" + JsonEsc(me.track) +
-                ",\"track_id\":" + JsonEsc(me.trackId) + ",\"addr\":" + (addr.empty() ? std::string("null") : JsonEsc(addr)) + "}}", key};
+                ",\"track_id\":" + JsonEsc(me.trackId) + ",\"addr\":" + (addr.empty() ? std::string("null") : JsonEsc(addr)) +
+                // (a server in the own network: its port - the API completes it with our public address; before, LAN servers with a common
+                // name got "ambiguous" and never a room)
+                (lan && srvaddr::LanPort() > 0 ? ",\"lan_port\":" + std::to_string(srvaddr::LanPort()) : std::string()) + "}}", key};
             HANDLE h = CreateThread(nullptr, 0, JoinWorker, j, 0, nullptr);
             if (h) CloseHandle(h); else { delete j; g_joinBusy = 0; }
         }
