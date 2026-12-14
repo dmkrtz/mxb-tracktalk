@@ -30,12 +30,12 @@
 #include "WebView2.h"
 #include "mxbui_plugin_api.h"
 
-#define PV_VERSION "1.0.22"
+#define PV_VERSION "1.0.23"
 // updates through MXB-UI (mxbui_plugin_api.h "Updates"): MXB-UI offers TrackTalk's update in its update window and replaces
 // its files. Updates come ONLY through MXB-UI - without MXB-UI TrackTalk never downloads or installs anything by itself (the
 // player updates it from GitHub / mxb-mods.com). Signed with MXB-UI's key (no "key").
 MXBUI_UPDATE_INFO("{\"id\":\"tracktalk\",\"name\":\"MXB TrackTalk\",\"version\":\"" PV_VERSION "\",\"stable\":\"https://github.com/dmkrtz/mxb-ui/releases/download/updates/tracktalk-update.json\",\"preview\":\"https://github.com/dmkrtz/mxb-ui/releases/download/updates/tracktalk-update-preview.json\",\"files\":[\"mxb_tracktalk.dlo\",\"mxb_tracktalk_data\"]}");
-#define PV_VERSION_W L"1.0.0"
+#define PV_VERSION_W L"" PV_VERSION
 
 // ---------------------------------------------------------------- paths, log
 static HMODULE g_self = nullptr;
@@ -47,6 +47,12 @@ static std::mutex g_logMx;
 static void Log(const char* fmt, ...) {
     char b[1024]; va_list a; va_start(a, fmt); vsnprintf(b, sizeof b, fmt, a); va_end(a);
     std::lock_guard<std::mutex> g(g_logMx);
+    static int n = 0;   // the log stays small: above 1 MB it is moved aside (one older file is kept)
+    if ((n++ % 200) == 0) {
+        WIN32_FILE_ATTRIBUTE_DATA a;
+        if (GetFileAttributesExW((g_localDir + L"tracktalk.log").c_str(), GetFileExInfoStandard, &a) && a.nFileSizeHigh == 0 && a.nFileSizeLow > 1024 * 1024)
+            MoveFileExW((g_localDir + L"tracktalk.log").c_str(), (g_localDir + L"tracktalk.old.log").c_str(), MOVEFILE_REPLACE_EXISTING);
+    }
     FILE* f = _wfopen((g_localDir + L"tracktalk.log").c_str(), L"a");
     if (!f) return;
     SYSTEMTIME t; GetLocalTime(&t);
@@ -642,6 +648,7 @@ static std::string OwnName() {   // (the voice service's admin view: reporting a
 static void Tick() {
     Cfg c; { std::lock_guard<std::mutex> g(g_cfgMx); c = g_cfg; }
     CardTick(c);
+    if (c.enabled) srvaddr::Start(); else srvaddr::Stop();   // (the sendto watch - the server's address for the room - only while TrackTalk is on)
     if (!g_ready || !g_wv) return;
     // push to talk only while the game window is in front (a key held in another program never opens the microphone)
     const bool away = !c.bgTalk && !GameInFront();   // another program in front: nothing goes out (all microphone modes)
@@ -745,7 +752,7 @@ __declspec(dllexport) int Startup(char* savePath) {
         g_ui->SetCallback(g_uiH, OnUiEvent, nullptr); Publish();
         if (g_setup && g_ui->version >= 2 && g_ui->ShowWindow) { g_ui->ShowWindow(g_uiH, "setup"); Log("first start: the setup window is asked from MXB-UI"); }
     } else { Log("MXB-UI not found - running on its own (settings: %s, room from the API; updates only through MXB-UI)", g_ini.c_str()); }
-    srvaddr::Start();
+    // (the game's sendto is watched only while TrackTalk is switched on - see Tick)
     g_quit = false;
     g_thread = CreateThread(nullptr, 0, EngineThread, nullptr, 0, &g_threadId);
     return 0;

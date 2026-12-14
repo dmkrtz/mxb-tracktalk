@@ -26,17 +26,37 @@ version, microphone mode and settings, how many links work, their round trip and
 hears any voice.
 
 To know which server you are on (servers can share a name; LAN servers are in no list), TrackTalk watches where the
-game sends its UDP packets: it points the `sendto` entry of `mxbikes.exe`'s import table to a function that only notes
-the destination address and passes every packet on unchanged (`src/srvaddr.h`; the entry is found by its name, the game
-is left alone if it is not there, and the original is put back when the game closes). Nothing the game sends is changed
-or read beyond the address.
+game sends its UDP packets: it points the `sendto` entry of `mxbikes.exe`'s import table (the entry of `ws2_32.dll`, found by its
+name or ordinal) to a function that only notes the destination address and passes every packet on unchanged
+(`src/srvaddr.h`; the game is left alone if the entry is not there, and the original is put back when the game closes or when
+you switch TrackTalk off). **This happens only while TrackTalk is switched on** (before 1.0.23 it also ran while it was off).
+Nothing the game sends is changed or read beyond the address.
 
 ### Voice: peer to peer, encrypted
 
 Voice goes **directly between the riders** (WebRTC, Opus, end-to-end encrypted with DTLS-SRTP). There is no voice server
 in between. Your local network addresses are filtered out before anything is exchanged – only the public address that
-the connection needs is used. (There is no relay server yet: on a few strict networks two riders cannot connect; they
-are shown as "no link".)
+the connection needs is used. **That means the riders in your room (and the STUN server, `stun.cloudflare.com`, which only tells your
+PC its public address) get to see your public IP address** - this is how a direct voice link works, and the reason TrackTalk is
+off until you switch it on. (There is no relay server yet: on a few strict networks two riders cannot connect; they
+are shown as "no link". The client would use a relay (TURN) if the service ever offers one.)
+
+### What TrackTalk sends and keeps
+
+| Where | What | Why |
+|---|---|---|
+| `servers.mxb-mods.com` (the room token) | a random **install id** (made by TrackTalk, kept in its settings.ini), plugin version, your **Steam ID (the game GUID)**, rider name, race number, server name / address, track | the room is the server you are on; the token proves who is in it |
+| `voice.mxb-mods.com` (signalling) | the token, WebRTC offers and answers, and about every 10 s a status line: version, rider name, microphone on / off and mode, range, number of links, round trip, loss | so the riders find each other; the status is shown to the service's operator with the Steam ID so abuse can be reported; kept in memory only |
+| the other riders | your voice (only while you talk and a rider is in range) and your public IP address | the voice itself |
+| nowhere | positions, chat, your PC, files | - |
+
+On your PC: `tracktalk/settings.ini` and `tracktalk/rider_volume.txt` in the game's save folder (the volumes you set per rider - **with the riders' names**), the log
+`%LOCALAPPDATA%/MXBTrackTalk/tracktalk.log` (above 1 MB it is moved aside; it also names your microphone), the browser profile and a private copy of the voice core in the same folder.
+`server=` and `api=` in settings.ini can point TrackTalk to another service; nothing checks that address, and the token and the identifiers above then go there.
+
+**The microphone.** While you are not riding (pits, replay, spectating) TrackTalk **mutes** the microphone track and plays nothing - but the microphone device itself stays open while you
+are in a server room, so Windows' microphone indicator stays on. It is released when you leave the server, switch TrackTalk off or choose "Off (listen only)".
+Push to talk is read only while the game window is in front (unless you turn on "Talk while the game is in the background").
 
 ### Range: who hears whom
 

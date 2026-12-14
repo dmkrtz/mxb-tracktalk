@@ -61,16 +61,17 @@ static bool WriteSlot(FnSendTo* slot, FnSendTo v) {
     DWORD old = 0; if (!VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old)) return false;
     *slot = v; VirtualProtect(slot, sizeof(void*), old, &old); return true;
 }
+static bool s_failed = false;   // the import was not found: not looked for again until Stop()
 static void Start() {
-    if (s_slot) return;
+    if (s_slot || s_failed) return;
     FnSendTo* slot = FindSlot();
-    if (!slot || !*slot) { Log("server address: the game's sendto import was not found - the room only by the server name"); return; }
+    if (!slot || !*slot) { s_failed = true; Log("server address: the game's sendto import was not found - the room only by the server name"); return; }
     s_orig = *slot;
     if (WriteSlot(slot, &MySendTo)) { s_slot = slot; Log("server address: watching the game's UDP destinations (import table)"); }
 }
 static void Stop() {
     if (s_slot && *s_slot == &MySendTo) WriteSlot(s_slot, s_orig);   // (someone else replaced it after us: leave it, our function stays loaded until exit)
-    s_slot = nullptr;
+    s_slot = nullptr; s_failed = false;
 }
 static volatile LONG s_reset = 0;
 static void Reset() { s_nDest = 0; InterlockedExchange(&s_reset, 1); }   // a new event (game thread): the server browser's pings filled the table
