@@ -30,7 +30,7 @@
 #include "WebView2.h"
 #include "mxbui_plugin_api.h"
 
-#define PV_VERSION "1.0.20"
+#define PV_VERSION "1.0.21"
 // updates through MXB-UI (mxbui_plugin_api.h "Updates"): MXB-UI offers TrackTalk's update in its update window and replaces
 // its files. Updates come ONLY through MXB-UI - without MXB-UI TrackTalk never downloads or installs anything by itself (the
 // player updates it from GitHub / mxb-mods.com). Signed with MXB-UI's key (no "key").
@@ -783,7 +783,11 @@ __declspec(dllexport) int DrawInit(int* numSprites, char** spriteNames, int* num
     *numSprites = 9; *spriteNames = sprites; *numFonts = 2; *fontNames = fonts;
     return 0;
 }
-__declspec(dllexport) void Draw(int, int* numQuads, void** quads, int* numStrings, void** strings) {
+// _iState (the game): 0 = on the track, 1 = spectating, 2 = replay. In the replay the camera flies over the track - the rider is not
+// riding there - also not when spectating (a server's live replay is state 1): badges / card only on the track (they lay over the replay's panels)
+__declspec(dllexport) void Draw(int state, int* numQuads, void** quads, int* numStrings, void** strings) {
+    static int lastState = -1; if (state != lastState) { lastState = state; Log("draw state %d (%s)", state, state == 0 ? "on the track" : state == 1 ? "spectating" : state == 2 ? "replay" : "?"); }
+    if (state != 0) { *numQuads = 0; *quads = nullptr; *numStrings = 0; *strings = nullptr; return; }
     BuildDraw();
     *numQuads = (int)g_quads.size(); *quads = g_quads.empty() ? nullptr : g_quads.data();
     *numStrings = (int)g_strs.size(); *strings = g_strs.empty() ? nullptr : g_strs.data();
