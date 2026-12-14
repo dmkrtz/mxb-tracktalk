@@ -52,7 +52,12 @@ static FnSendTo* FindSlot() {
             const bool byOrd = IMAGE_SNAP_BY_ORDINAL(ilt[i].u1.Ordinal);
             if ((byOrd && IMAGE_ORDINAL(ilt[i].u1.Ordinal) == 20) ||
                 (!byOrd && strcmp((const char*)((const IMAGE_IMPORT_BY_NAME*)(base + ilt[i].u1.AddressOfData))->Name, "sendto") == 0))
-                return (FnSendTo*)&iat[i].u1.Function;
+            {   // the slot must really hold ws2_32's sendto (checked against the module's own export) - anything else: left alone
+                HMODULE ws = GetModuleHandleW(L"ws2_32.dll");
+                const void* real = ws ? (const void*)GetProcAddress(ws, "sendto") : nullptr;
+                if (real && (const void*)iat[i].u1.Function == real) return (FnSendTo*)&iat[i].u1.Function;
+                return nullptr;
+            }
         }
     }
     return nullptr;
