@@ -46,7 +46,7 @@ are shown as "no link". The client would use a relay (TURN) if the service ever 
 | Where | What | Why |
 |---|---|---|
 | `servers.mxb-mods.com` (the room token) | a random **install id** (made by TrackTalk, kept in its settings.ini), plugin version, your **Steam ID (the game GUID)**, rider name, race number, server name / address, track | the room is the server you are on; the token proves who is in it |
-| `voice.mxb-mods.com` (signalling) | the token, WebRTC offers and answers, and about every 10 s a status line: version, rider name, microphone on / off and mode, range, number of links, round trip, loss | so the riders find each other; the status is shown to the service's operator with the Steam ID so abuse can be reported; kept in memory only |
+| `voice.mxb-mods.com` (signalling) | the token, WebRTC offers and answers, and a status line on every change (at most once a second): version, rider name, microphone on / off and mode, **whether you are transmitting right now**, range, noise filter, number of links, round trip, loss, relay count | so the riders find each other; the status is shown to the service's operator with the Steam ID so abuse can be reported; kept in memory only |
 | the other riders | your voice (only while you talk and a rider is in range) and your public IP address | the voice itself |
 | nowhere | positions, chat, your PC, files | - |
 
@@ -56,7 +56,8 @@ On your PC: `tracktalk/settings.ini` and `tracktalk/rider_volume.txt` in the gam
 
 **The microphone.** While you are not riding (pits, replay, spectating) TrackTalk **mutes** the microphone track and plays nothing - but the microphone device itself stays open while you
 are in a server room, so Windows' microphone indicator stays on. It is released when you leave the server, switch TrackTalk off or choose "Off (listen only)".
-Push to talk is read only while the game window is in front (unless you turn on "Talk while the game is in the background").
+Push to talk, the card key (I) and the mute key (Ctrl+M) are read only while the game window is in front (since 1.0.24; push to talk can be allowed in the background with "Talk while the game is in the background").
+TrackTalk's browser engine (WebView2, the process tree you see next to the game) is started with the game even while TrackTalk is off - no microphone and no connection until you switch it on.
 
 ### Range: who hears whom
 

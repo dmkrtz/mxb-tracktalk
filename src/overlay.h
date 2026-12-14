@@ -49,7 +49,7 @@ static void CardTick(const Cfg& c) {
     static bool keyWas = false; static ULONGLONG nextStep = 0;
     const bool onTrack = g_telAt && now - g_telAt < 1000;   // (riding: in the pit the card cannot show - a press there toggled it unseen)
     const bool front = GameInFront() && onTrack && !KeysBusy();   // (typing "i" in the chat must not toggle the card)
-    const bool down = c.overlayKey && (GetAsyncKeyState(c.overlayKey) & 0x8000) != 0;
+    const bool down = front && c.overlayKey && (GetAsyncKeyState(c.overlayKey) & 0x8000) != 0;   // (a key is read only while the game window is in front)
     const bool keyNow = front && down;
     {   // (diagnosis: the first press after loading the track seemed to be swallowed)
         static bool downWas = false;
@@ -75,7 +75,7 @@ static void CardTick(const Cfg& c) {
         static bool muteWas = false;
         bool m = false;
         if (c.mutePad) m = PadDown(c.mutePad);
-        else if (c.muteKey && (GetAsyncKeyState(c.muteKey) & 0x8000)) {
+        else if (c.enabled && c.muteKey && GameInFront() && (GetAsyncKeyState(c.muteKey) & 0x8000)) {   // (only while TrackTalk is on and the game window is in front)
             const bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0, sh = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0, alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
             m = ctrl == ((c.muteMods & 1) != 0) && sh == ((c.muteMods & 2) != 0) && alt == ((c.muteMods & 4) != 0);
         }
