@@ -30,11 +30,11 @@
 #include "WebView2.h"
 #include "mxbui_plugin_api.h"
 
-#define PV_VERSION "1.0.25"
+#define PV_VERSION "1.0.26"
 // updates through MXB-UI (mxbui_plugin_api.h "Updates"): MXB-UI offers TrackTalk's update in its update window and replaces
 // its files. Updates come ONLY through MXB-UI - without MXB-UI TrackTalk never downloads or installs anything by itself (the
 // player updates it from GitHub / mxb-mods.com). Signed with MXB-UI's key (no "key").
-MXBUI_UPDATE_INFO("{\"id\":\"tracktalk\",\"name\":\"MXB TrackTalk\",\"version\":\"" PV_VERSION "\",\"stable\":\"https://github.com/dmkrtz/mxb-ui/releases/download/updates/tracktalk-update.json\",\"preview\":\"https://github.com/dmkrtz/mxb-ui/releases/download/updates/tracktalk-update-preview.json\",\"files\":[\"mxb_tracktalk.dlo\",\"mxb_tracktalk_data\"]}");
+MXBUI_UPDATE_INFO("{\"id\":\"tracktalk\",\"name\":\"MXB TrackTalk\",\"version\":\"" PV_VERSION "\",\"stable\":\"https://github.com/dmkrtz/mxb-tracktalk/releases/download/updates/tracktalk-update.json\",\"preview\":\"https://github.com/dmkrtz/mxb-tracktalk/releases/download/updates/tracktalk-update-preview.json\",\"key\":\"5d917617c7c8cbdba31b9722734fa703da5c4a549c87a08cb65209080dd77a96a694af76bdefefa0014478483ab4f7d1f86ac2fec7e676f8cda75d08b7588193\",\"files\":[\"mxb_tracktalk.dlo\",\"mxb_tracktalk_data\"]}");
 #define PV_VERSION_W L"" PV_VERSION
 
 // ---------------------------------------------------------------- paths, log
@@ -268,7 +268,8 @@ static std::string Describe() {
          "(server name, track, your Steam ID and race number). "
          "The sound goes directly from rider to rider, encrypted. The voice service introduces the riders of a room to each other "
          "and keeps a status per rider in memory while you are connected: your race number, name and Steam ID (so abuse can be reported) and plugin version, settings and connection quality - "
-         "never any sound. Experimental.\"}";
+         "never any sound. Experimental.\"},";
+    j += "{\"type\":\"button\",\"id\":\"setup_again\",\"label\":\"Run the setup again\",\"tooltip\":\"Opens the first-start setup once more (your settings stay)\"}";
     page(j, "]},{\"id\":\"talking\",\"label\":\"Talking\",\"items\":[");
     j += "{\"type\":\"heading\",\"label\":\"Microphone\"},";
     j += "{\"type\":\"choice\",\"id\":\"mode\",\"label\":\"Microphone\",\"value\":" + std::to_string(c.mode) + ",\"options\":[\"Push to talk\",\"Voice activation\",\"Always on\",\"Off (listen only)\"],\"enabled\":" + (on ? "true" : "false") + "},";
@@ -355,6 +356,12 @@ static void SetupDone(const char* why) {
 static void OnUiEvent(int, const char* ev, void*) {
     const std::string type = JStr(ev, "type"), id = JStr(ev, "id");
     if (type == "press" && id == "setup_done") { SetupDone("done"); g_cfgVer++; Publish(); return; }
+    if (type == "press" && id == "setup_again") {   // the setup once more: the same window, the settings stay as they are
+        if (!g_setup) { g_setup = true; IniSet("setup_done", 0); Log("first-start setup started again from the settings"); }
+        g_cfgVer++; Publish();
+        if (g_ui && g_uiH > 0 && g_ui->version >= 2 && g_ui->ShowWindow) g_ui->ShowWindow(g_uiH, "setup");
+        return;
+    }
     if (type == "close" && g_setup) { SetupDone("window closed"); g_cfgVer++; Publish(); return; }
     std::string rvName;   // (volume per rider: the name of the rider with that number - looked up before g_cfgMx)
     if (type == "set" && id.compare(0, 3, "rv_") == 0) { std::lock_guard<std::mutex> g(g_meMx); auto it = g_names.find(atoi(id.c_str() + 3)); if (it != g_names.end()) rvName = it->second; }
@@ -741,14 +748,12 @@ __declspec(dllexport) int Startup(char* savePath) {
     std::string sp = savePath ? savePath : ""; if (!sp.empty() && sp.back() != '\\' && sp.back() != '/') sp += '\\';
     CreateDirectoryA((sp + "tracktalk").c_str(), nullptr);
     g_ini = sp + "tracktalk\\settings.ini";
-    if (GetFileAttributesA(g_ini.c_str()) == INVALID_FILE_ATTRIBUTES)   // (the settings of the test builds before the rename - "proxvoice")
-        CopyFileA((sp + "proxvoice\\settings.ini").c_str(), g_ini.c_str(), TRUE);
     WriteDefaults(); LoadCfg(); LoadRiderVol();
-    g_setup = IniInt("setup_done", 1) == 0;   // (only a new installation: older settings files have no setup_done)
+    g_setup = IniInt("setup_done", 0) == 0;   // (a settings file without setup_done - a new installation or one from before this key: the setup is shown once, Done sets it)
     g_testNoName = IniInt("test_no_name", 0) != 0;   // (test only: find the own race number by the position, not the name)
     LoadFontAdvances(FN_BOLD, g_dataFolder + L"fonts\\Inter-SemiBold.fnt"); LoadFontAdvances(FN_REG, g_dataFolder + L"fonts\\Inter-Regular.fnt");   // (voice list: exact name widths)
     Log("MXB TrackTalk (proximity voice) %s starting", PV_VERSION);
-    if ((g_ui = MXBUI_Load()) != nullptr && (g_uiH = g_ui->Register("tracktalk", "MXB TrackTalk", PV_VERSION, "mxb-mods.com")) > 0) {
+    if ((g_ui = MXBUI_Load()) != nullptr && (g_uiH = g_ui->Register("tracktalk", "MXB TrackTalk", PV_VERSION, "insane / dmkrtz")) > 0) {
         g_ui->SetCallback(g_uiH, OnUiEvent, nullptr); Publish();
         if (g_setup && g_ui->version >= 2 && g_ui->ShowWindow) { g_ui->ShowWindow(g_uiH, "setup"); Log("first start: the setup window is asked from MXB-UI"); }
     } else { Log("MXB-UI not found - running on its own (settings: %s, room from the API; updates only through MXB-UI)", g_ini.c_str()); }

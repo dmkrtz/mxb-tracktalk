@@ -64,7 +64,7 @@ TrackTalk's browser engine (WebView2, the process tree you see next to the game)
 - Every rider has a **range** (5–50 m, default 30 m, setting "Range": *riders further away do not hear you*). It is the rider's
   **speaking** radius: everybody within your range hears you – you decide how far your voice goes.
 - Each listener sets volume and 3D direction from the game's positions (HRTF panning, linear fade from 3 m out to the
-  range). Beyond the range a rider is silent.
+  speaker's range, at least 10 m). Beyond the range a rider is silent.
 - The riders tell each other their ranges: you hear a rider while you are within **his** range. **Your voice is only sent
   to riders within your range** (with a margin of 10–20 m so it does not flicker at the edge) – less upload on full
   servers. If a rider's position is not known, your voice goes to him anyway.
@@ -113,9 +113,14 @@ installs an MXB-UI update himself. Only a new loader needs a game restart (MXB-U
 **Off until switched on:** on a new installation TrackTalk is off. With MXB-UI its setup window opens once at the first start
 (main menu); later: F8 > MXB TrackTalk. Without MXB-UI: hold the card key (I) on the track for a second - on / off.
 
-**Updates:** with MXB-UI, TrackTalk is offered in MXB-UI's update window (its own line with a tick, signed package
-`tracktalk-update(-preview).json` - MXB-UI's channel Stable / Preview). Updates come only through MXB-UI: without MXB-UI
-TrackTalk never downloads or installs anything by itself - get a new version from GitHub or mxb-mods.com.
+**Updates:** with MXB-UI, TrackTalk is offered in MXB-UI's update window (its own line with a tick and its changelog
+points). Since 1.0.26 the update description comes from this repository's release `updates`
+(`https://github.com/dmkrtz/mxb-tracktalk/releases/download/updates/tracktalk-update(-preview).json` - MXB-UI's channel
+Stable / Preview), signed with TrackTalk's **own** key: MXB-UI checks the signature against the public key compiled into
+TrackTalk (`MXBUI_UPDATE_INFO` in `src/tracktalk.cpp`) and the ZIP's SHA-256 before it installs anything. 1.0.25 and older
+still look at MXB-UI's release `updates` (signed with MXB-UI's key) - it offers them the same version, so they move over.
+Updates come only through MXB-UI: without MXB-UI TrackTalk never downloads or installs anything by itself - get a new
+version from GitHub or mxb-mods.com.
 
 ## API for other plugins
 
