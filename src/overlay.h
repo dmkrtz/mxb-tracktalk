@@ -99,8 +99,12 @@ static void CardTick(const Cfg& c) {
         }
     }
     // when the card shows
-    static ULONGLONG showUntil = 0; static int cfgVerWas = 0, connWas = -1;
-    if (g_cfgVer != cfgVerWas) { cfgVerWas = g_cfgVer; showUntil = now + 4000; }
+    static ULONGLONG showUntil = 0, winAt = 0; static int cfgVerWas = 0, connWas = -1;
+    // (changes made in the settings window - MXB-UI's plugin window (F8) with TrackTalk's page - show there already: no card for them,
+    // also not right after the window closed; before, the card came up bottom right as soon as the window was closed)
+    const bool win = g_ui && g_uiH > 0 && g_ui->IsShown(g_uiH);
+    if (win) { winAt = now; showUntil = 0; }
+    if (g_cfgVer != cfgVerWas) { cfgVerWas = g_cfgVer; if (!win && now - winAt > 1500) showUntil = now + 4000; }
     (void)connWas;   // (the card is for settings - not when someone talks or the connection changes; "Auto" = after a change of the settings / range)
     // (the voice list shows who talks)
     const bool vis = g_inEvent && (g_pinned || (c.overlay == 1) || (c.overlay == 0 && now < showUntil && c.enabled));
