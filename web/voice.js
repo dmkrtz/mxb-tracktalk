@@ -1,5 +1,5 @@
 /* MXB TrackTalk (proximity voice) - runs in the plugin's hidden WebView2 (mxb_tracktalk.dlo).
- * In:  {"type":"tick", cfg:{enabled,volume,mic,range,mode,muteAll,vad,server}, ptt, inEvent, room:{token,exp}|null,
+ * In:  {"type":"tick", cfg:{enabled,volume,mic,range,mode,muteAll,vad,server,idle (not riding: muted + nothing heard)}, ptt, inEvent, room:{token,exp}|null,
  *       pos:[[num,x,y,z,yaw],...]} ten times a second from the plugin.
  * Out: {"type":"status","text":...,"peers":n}, {"type":"log","text":...}.
  * Signalling (WebSocket, cfg.server): -> {"type":"join","token"} / {"type":"signal","to":num,"data"} / {"type":"leave"}
@@ -457,7 +457,7 @@
     var talking = micTrack && micTrack.enabled;
     myMic = !!cfg.enabled && cfg.mode !== 3 && !cfg.muted && !!micStream; myRange = +cfg.range || 0; sendState();   // (muted: the others see "microphone off")
     stat(t, cfg);
-    status(micError && micError !== "pending" ? micError : !joined ? "Connecting to the voice service ..." : cfg.away && cfg.mode !== 3 ? "Microphone paused - the game is not in front" : cfg.muted && cfg.mode !== 3 ? "Microphone muted" : talking ? "Talking" : "Connected");
+    status(micError && micError !== "pending" ? micError : !joined ? "Connecting to the voice service ..." : cfg.idle ? "Paused - TrackTalk works while riding" : cfg.away && cfg.mode !== 3 ? "Microphone paused - the game is not in front" : cfg.muted && cfg.mode !== 3 ? "Microphone muted" : talking ? "Talking" : "Connected");
     hud(joined ? 2 : 1, talking);
     diag(t, cfg);
     if (joined && me > 0 && Date.now() - meAt > 5000) { meAt = Date.now(); post({ type: "me", num: me }); }   // (the plugin: own race number - again after a new event)

@@ -30,7 +30,7 @@
 #include "WebView2.h"
 #include "mxbui_plugin_api.h"
 
-#define PV_VERSION "1.0.21"
+#define PV_VERSION "1.0.22"
 // updates through MXB-UI (mxbui_plugin_api.h "Updates"): MXB-UI offers TrackTalk's update in its update window and replaces
 // its files. Updates come ONLY through MXB-UI - without MXB-UI TrackTalk never downloads or installs anything by itself (the
 // player updates it from GitHub / mxb-mods.com). Signed with MXB-UI's key (no "key").
@@ -162,6 +162,11 @@ struct Me { std::string guid, rider, server, track, trackId; };
 static std::mutex g_meMx; static Me g_me; static std::map<int, std::string> g_names;   // race number -> rider name
 static std::atomic<int> g_ownNum{-1};
 static float g_telX = 0, g_telZ = 0; static ULONGLONG g_telAt = 0;   // own position (RunTelemetry, game thread)
+static std::atomic<ULONGLONG> g_rideAt{0};   // the last frame the game drew in state 0 (riding - not pit, replay or spectating)
+// TrackTalk works only while riding: the game draws the track in state 0 and sends the own bike's telemetry. In the pit menus, the
+// replay or spectating (a server's live replay) nothing goes out and nothing is heard - the room stays joined, so the voice is there
+// at once on the track.
+static bool Riding() { const ULONGLONG n = GetTickCount64(), r = g_rideAt, t = g_telAt; return r && n - r < 1000 && t && n - t < 1000; }
 static int g_cand = -1, g_candHits = 0;
 static std::string Utf8(const char* p, size_t max) {   // game texts: UTF-8, else Windows-1252
     size_t n = 0; while (n < max && p[n]) n++; std::string s(p, n);
@@ -657,13 +662,16 @@ static void Tick() {
         if (now3 != was) { was = now3; Log("diag: telemetry %s, event %s, room token %s, own race number %d", now3 & 1 ? "running" : "stopped", now3 & 2 ? "yes" : "no", now3 & 4 ? "yes" : "no", (int)g_ownNum); }
     }
     if (g_loop && !(g_ui && g_uiH > 0 && g_ui->IsShown(g_uiH))) { g_loop = false; Log("hear yourself off (the settings page was closed)"); }
+    // not riding: microphone closed and nothing heard - except while the settings page is open (the microphone test there)
+    const bool preview = g_ui && g_uiH > 0 && g_ui->IsShown(g_uiH), idle = !Riding() && !preview;
+    { static int wasIdle = -1; if ((int)idle != wasIdle && g_inEvent) { wasIdle = idle; Log("voice %s", idle ? "paused (not riding)" : "on (riding)"); } }
     std::string vols;   // volume per rider, by race number on this server: {"57":40,...}
     {
         std::map<std::string, int> rv; { std::lock_guard<std::mutex> g(g_cfgMx); rv = g_riderVol; }
         if (!rv.empty()) { std::lock_guard<std::mutex> g(g_meMx); for (auto& kv : g_names) { auto v = rv.find(kv.second); if (v != rv.end()) vols += (vols.empty() ? "\"" : ",\"") + std::to_string(kv.first) + "\":" + std::to_string(v->second); } }
     }
     std::string j = "{\"type\":\"tick\",\"cfg\":{\"enabled\":" + std::to_string(c.enabled) + ",\"volume\":" + std::to_string(c.volume) + ",\"mic\":" + std::to_string(c.mic) +
-                    ",\"range\":" + std::to_string(c.range) + ",\"mode\":" + std::to_string(c.mode) + ",\"muteAll\":" + std::to_string(c.muteAll) + ",\"muted\":" + std::to_string(c.micMuted || away ? 1 : 0) + ",\"away\":" + std::to_string(away ? 1 : 0) + ",\"filter\":" + std::to_string(c.filter) + ",\"echo\":" + std::to_string(c.echo) + ",\"agc\":" + std::to_string(c.agc) + ",\"vad\":" + std::to_string(c.vad) +
+                    ",\"range\":" + std::to_string(c.range) + ",\"mode\":" + std::to_string(c.mode) + ",\"muteAll\":" + std::to_string(c.muteAll || idle ? 1 : 0) + ",\"muted\":" + std::to_string(c.micMuted || away || idle ? 1 : 0) + ",\"idle\":" + std::to_string(idle ? 1 : 0) + ",\"away\":" + std::to_string(away ? 1 : 0) + ",\"filter\":" + std::to_string(c.filter) + ",\"echo\":" + std::to_string(c.echo) + ",\"agc\":" + std::to_string(c.agc) + ",\"vad\":" + std::to_string(c.vad) +
                     ",\"server\":\"" + Esc(c.server) + "\",\"micDevice\":\"" + Esc(c.micDevice) + "\",\"vols\":{" + vols + "}},\"me\":{\"ver\":\"" PV_VERSION "\",\"name\":\"" + Esc(OwnName()) + "\"},\"preview\":" + (g_ui && g_uiH > 0 && g_ui->IsShown(g_uiH) ? "true" : "false") + ",\"loop\":" + (g_loop ? "true" : "false") + ",\"ptt\":" + (ptt ? "true" : "false") + ",\"inEvent\":" + (g_inEvent ? "true" : "false") + ",\"room\":" + (info.empty() ? "null" : info) + ",\"pos\":[";
     { std::lock_guard<std::mutex> g(g_posMx); char b[160]; bool f = true;
       for (const Pos& p : g_pos) { snprintf(b, sizeof b, "%s[%d,%.2f,%.2f,%.2f,%.1f]", f ? "" : ",", p.num, p.x, p.y, p.z, p.yaw); j += b; f = false; } }
@@ -788,6 +796,7 @@ __declspec(dllexport) int DrawInit(int* numSprites, char** spriteNames, int* num
 __declspec(dllexport) void Draw(int state, int* numQuads, void** quads, int* numStrings, void** strings) {
     static int lastState = -1; if (state != lastState) { lastState = state; Log("draw state %d (%s)", state, state == 0 ? "on the track" : state == 1 ? "spectating" : state == 2 ? "replay" : "?"); }
     if (state != 0) { *numQuads = 0; *quads = nullptr; *numStrings = 0; *strings = nullptr; return; }
+    g_rideAt = GetTickCount64();
     BuildDraw();
     *numQuads = (int)g_quads.size(); *quads = g_quads.empty() ? nullptr : g_quads.data();
     *numStrings = (int)g_strs.size(); *strings = g_strs.empty() ? nullptr : g_strs.data();
