@@ -68,9 +68,12 @@ tracktalk_api.h API header for other plugins
 
 ## Building
 
-TrackTalk is built together with MXB-UI: check this repository out as `voice\` inside the
-[mxb-ui](https://github.com/dmkrtz/mxb-ui) repository and run its `build.ps1` (MinGW-w64, C++20; WebView2 SDK from MXB-UI's
-`third_party\`). Output: `dist\plugins\mxb_tracktalk.dlo` and `dist\plugins\mxb_tracktalk_data\`.
+TrackTalk builds on its own: `.\build.ps1` (Windows PowerShell; MinGW-w64 g++ from `-Gxx`, `MXBUI_GXX` or PATH; C++20).
+Output: `build\plugins\mxb_tracktalk.dlo` and `build\plugins\mxb_tracktalk_data\`. Releases use winlibs GCC 16.2.0 UCRT
+posix-seh r3 - the build is reproducible, so the same source gives the release files byte for byte. The workflow
+`.github/workflows/build.yml` runs the same script on GitHub's runners (started by hand on a version tag) and signs the build
+provenance: `gh attestation verify mxb_tracktalk.dlo --repo dmkrtz/mxb-tracktalk`. MXB-UI's build calls this script, too
+(this repository is its `voice\`).
 
 Settings: `Documents\PiBoSo\MX Bikes\tracktalk\settings.ini` (written with all keys on the first start, read again when it
 changes). Log: `%LOCALAPPDATA%\MXBTrackTalk\tracktalk.log`.

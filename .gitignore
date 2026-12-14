@@ -9,3 +9,6 @@
 # machine-specific paths of the signalling service
 /server/local.settings.json
 /server/*.log
+# build output (build.ps1, CI)
+/build/
+/dist/
