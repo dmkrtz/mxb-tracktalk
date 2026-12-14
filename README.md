@@ -41,8 +41,7 @@ Design decisions and why:
 - **Rooms by server, signed.** A room is the game server the rider is on; TrackTalk asks the server-list API
   for its token itself - with or without MXB-UI. The signalling service accepts only valid tokens.
 - **The server's address from the game's own packets.** `src/srvaddr.h` points the `sendto` entry of the game's import
-  table to a function that only notes where packets go and passes each one on unchanged (found by name, left alone if
-  missing, put back at the end) - servers of the same name and LAN servers get the right room. Only while TrackTalk is switched on (since 1.0.23).
+  table to a function that only notes where packets go and passes each one on unchanged (found by name or ordinal 20 and only used if the slot really holds ws2_32's `sendto`, left alone otherwise, put back when TrackTalk is switched off and at the end) - servers of the same name and LAN servers get the right room. Only while TrackTalk is switched on (since 1.0.23).
 
 ## Services
 
