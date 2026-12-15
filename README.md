@@ -40,7 +40,7 @@ Design decisions and why:
 - **Range = speaking radius.** Each rider decides how far his voice goes; riders share their ranges, and a voice is only
   sent to riders within the speaker's range (less upload on full servers).
 - **A WebView2 sound engine.** WebRTC, Opus, echo cancellation, noise suppression and HRTF audio come from the browser
-  engine that MXB-UI already ships – no native media stack in the plugin.
+  engine Windows already has (WebView2) – no native media stack in the plugin.
 - **Loader + core.** The game loads plugins only at its start; the split lets the voice chat update without a restart.
 - **Rooms by server, signed.** A room is the game server the rider is on; TrackTalk asks the server-list API
   for its token itself - with or without MXB-UI. The signalling service accepts only valid tokens.
