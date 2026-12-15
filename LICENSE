@@ -3,8 +3,8 @@ MXB TrackTalk Source-Available License, version 1.0
 Copyright (c) 2026 dmkrtz. All rights reserved, except as granted below.
 
 "The software" means the source code in this repository and the official releases of MXB TrackTalk published by dmkrtz.
-"Official releases" are the files dmkrtz publishes on https://github.com/dmkrtz/mxb-ui/releases or delivers through
-MXB TrackTalk's own signed update.
+"Official releases" are the files dmkrtz publishes on https://github.com/dmkrtz/mxb-tracktalk/releases or
+https://github.com/dmkrtz/mxb-ui/releases, or delivers through MXB TrackTalk's own signed update or MXB-UI's.
 
 1. Read, analyse and review. You may view and read the source code, and analyse the software by any means - by hand or
    with tools, including security reviews, automated scanning, comparing it with the official releases, disassembling or
