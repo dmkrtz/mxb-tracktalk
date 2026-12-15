@@ -2,6 +2,9 @@
 
 All notable changes, newest first. MXB-UI's update window shows the points of the version it offers.
 
+## 1.0.27 - 2026-12-15
+- **Own translations**: TrackTalk brings its texts in German, French, Spanish, Italian, Portuguese, Russian and Finnish itself (language files in its data folder) - MXB-UI 1.1.0 and newer shows its settings pages, status line and "About" text in the interface language.
+
 ## 1.0.26 - 2026-12-14
 - **Own update channel**: TrackTalk's updates come from its own releases, signed with its own key.
 - **Setup once more** if your settings are from an older version - your settings stay.

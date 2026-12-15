@@ -7,6 +7,10 @@ in the player's theme.
 
 Documentation for players and plugin authors: <https://dmkrtz.github.io/mxb-ui/tracktalk.html>
 
+**Install:** from this repository's [latest release](https://github.com/dmkrtz/mxb-tracktalk/releases/latest) - the ZIP (copy its
+`plugins` folder into the game folder) or `MXB-TrackTalk-Setup.exe` (finds the game; MXB-UI and MXB Runtime Fixes are options there,
+not ticked for a new installation). Updates come through MXB-UI's update window from this repository's own channel.
+
 ## Features
 
 - **3D proximity voice** – volume and direction from the riders' positions (HRTF), per-rider volume, mute all.
