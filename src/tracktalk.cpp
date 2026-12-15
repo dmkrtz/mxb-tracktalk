@@ -33,7 +33,7 @@
 #define PV_VERSION "1.0.27"
 // updates through MXB-UI (mxbui_plugin_api.h "Updates"): MXB-UI offers TrackTalk's update in its update window and replaces
 // its files. Updates come ONLY through MXB-UI - without MXB-UI TrackTalk never downloads or installs anything by itself (the
-// player updates it from GitHub / mxb-mods.com). Signed with MXB-UI's key (no "key").
+// player updates it from GitHub / mxb-mods.com). Its own channel (release "updates" of this repository) and its own key ("key").
 MXBUI_UPDATE_INFO("{\"id\":\"tracktalk\",\"name\":\"MXB TrackTalk\",\"version\":\"" PV_VERSION "\",\"stable\":\"https://github.com/dmkrtz/mxb-tracktalk/releases/download/updates/tracktalk-update.json\",\"preview\":\"https://github.com/dmkrtz/mxb-tracktalk/releases/download/updates/tracktalk-update-preview.json\",\"key\":\"5d917617c7c8cbdba31b9722734fa703da5c4a549c87a08cb65209080dd77a96a694af76bdefefa0014478483ab4f7d1f86ac2fec7e676f8cda75d08b7588193\",\"files\":[\"mxb_tracktalk.dlo\",\"mxb_tracktalk_data\"]}");
 #define PV_VERSION_W L"" PV_VERSION
 
