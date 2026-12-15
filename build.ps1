@@ -42,4 +42,10 @@ if ($LASTEXITCODE -ne 0) { throw "compiler error in ttloader.cpp ($LASTEXITCODE)
 Copy-Item (Join-Path $root 'web\*') (Join-Path $data 'web') -Force
 Copy-Item (Join-Path $root 'third_party\webview2\x64\WebView2Loader.dll') $data -Force
 Copy-Item (Join-Path $root 'data\*') $data -Recurse -Force   # the card without MXB-UI: textures, fonts, licences
+# the plugin's own translations (lang\<code>.json, { "English text": "translation" }): MXB-UI reads them from the data folder and
+# shows TrackTalk's settings pages in the interface language
+New-Item -ItemType Directory -Force (Join-Path $data 'lang') | Out-Null
+foreach ($lf in @(Get-ChildItem (Join-Path $root 'lang') -Filter '*.json' | Sort-Object Name)) {   # (line ends as LF: the same files from every checkout)
+    [IO.File]::WriteAllText((Join-Path $data "lang\$($lf.Name)"), ([IO.File]::ReadAllText($lf.FullName, [Text.Encoding]::UTF8) -replace "`r`n", "`n"), (New-Object Text.UTF8Encoding $false))
+}
 "MXB TrackTalk built: $(Join-Path $Out 'mxb_tracktalk.dlo'), $(Join-Path $data 'tracktalk_core.dll')"

@@ -30,7 +30,7 @@
 #include "WebView2.h"
 #include "mxbui_plugin_api.h"
 
-#define PV_VERSION "1.0.26"
+#define PV_VERSION "1.0.27"
 // updates through MXB-UI (mxbui_plugin_api.h "Updates"): MXB-UI offers TrackTalk's update in its update window and replaces
 // its files. Updates come ONLY through MXB-UI - without MXB-UI TrackTalk never downloads or installs anything by itself (the
 // player updates it from GitHub / mxb-mods.com). Signed with MXB-UI's key (no "key").
@@ -216,6 +216,7 @@ struct ApiRider { int num, status, speaking, range; };
 static std::vector<ApiRider> g_apiRiders;   // (g_roomMx)
 static std::atomic<int> g_apiConn{0}; static std::atomic<bool> g_apiTalking{false};
 static const MXBUI_Api* g_ui = nullptr; static int g_uiH = 0;
+static std::string g_uiLang, g_uiLangSent;   // MXB-UI's interface language / the one our language file was sent for (Describe)
 static std::mutex g_stMx; static std::string g_status = "Starting ..."; static int g_peers = 0;
 static std::atomic<bool> g_setup{false};   // the first-start setup page is open (settings.ini setup_done=0)
 static std::atomic<int> g_meter{-1}; static std::atomic<bool> g_meterOn{false}; static std::string g_meterErr;   // live microphone level (settings preview)
@@ -336,7 +337,23 @@ static std::string Describe() {
         }
         if (!shown) j += "{\"type\":\"note\",\"text\":\"No other rider with TrackTalk on this server right now.\"},";
     }
-    page(j, "]}],\"status\":\"MXB TrackTalk " PV_VERSION "\"}");
+    page(j, "]}],\"status\":\"MXB TrackTalk " PV_VERSION "\"");
+    // TrackTalk's own translations: MXB-UI told its interface language ({"type":"lang","code":"de"}, OnUiEvent) - the next
+    // description carries that language's file once ("lang": { "de": { "English text": "translation" } }, from
+    // mxb_tracktalk_data\lang\<code>.json; MXB-UI keeps it). Read here because the core runs from a copy outside the data folder.
+    if (!g_uiLang.empty() && g_uiLang != g_uiLangSent) {
+        g_uiLangSent = g_uiLang;
+        std::string t;
+        if (FILE* f = _wfopen((g_dataFolder + L"lang\\" + std::wstring(g_uiLang.begin(), g_uiLang.end()) + L".json").c_str(), L"rb")) {
+            char buf[4096]; size_t n; while ((n = fread(buf, 1, sizeof buf, f)) > 0 && t.size() < 512 * 1024) t.append(buf, n);
+            fclose(f);
+        }
+        if (t.size() >= 3 && (unsigned char)t[0] == 0xEF && (unsigned char)t[1] == 0xBB && (unsigned char)t[2] == 0xBF) t.erase(0, 3);
+        while (!t.empty() && (unsigned char)t.back() <= 0x20) t.pop_back();
+        size_t a = 0; while (a < t.size() && (unsigned char)t[a] <= 0x20) a++;
+        if (t.size() - a >= 2 && t[a] == '{' && t.back() == '}') j += ",\"lang\":{\"" + g_uiLang + "\":" + t.substr(a) + "}";
+    }
+    j += "}";
     return j;
 }
 static void Publish() { if (g_ui && g_uiH > 0) g_ui->Publish(g_uiH, Describe().c_str()); }
@@ -355,6 +372,11 @@ static void SetupDone(const char* why) {
 }
 static void OnUiEvent(int, const char* ev, void*) {
     const std::string type = JStr(ev, "type"), id = JStr(ev, "id");
+    if (type == "lang") {   // MXB-UI's interface language (asked again by a new page): Describe adds our language file
+        std::string c = JStr(ev, "code"); bool ok = c.size() >= 2 && c.size() <= 8; for (char ch : c) if (!((ch >= 'a' && ch <= 'z') || ch == '-')) ok = false;
+        if (ok) { g_uiLang = c; g_uiLangSent.clear(); Publish(); }
+        return;
+    }
     if (type == "press" && id == "setup_done") { SetupDone("done"); g_cfgVer++; Publish(); return; }
     if (type == "press" && id == "setup_again") {   // the setup once more: the same window, the settings stay as they are
         if (!g_setup) { g_setup = true; IniSet("setup_done", 0); Log("first-start setup started again from the settings"); }
