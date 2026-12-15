@@ -3,7 +3,7 @@
 **MXB TrackTalk** is proximity voice chat for MX Bikes: on a multiplayer server you hear the riders near you – the closer,
 the louder, and from the direction they are in. It is a game plugin of its own (`plugins\mxb_tracktalk.dlo`); it runs
 without MXB-UI, and with MXB-UI its settings appear under **Settings > Plugins** and in the floating plugin window.
-TrackTalk is shipped with the MXB-UI download.
+TrackTalk has its own download (a ZIP and `MXB-TrackTalk-Setup.exe`); MXB-UI's setup offers it as an option.
 
 This page explains how it works and how other plugins can read its state (for example to draw each rider's hearing
 radius on a track map).
@@ -103,12 +103,13 @@ In every mode your microphone sends only while the game window is in front: in a
 | `plugins\mxb_tracktalk.dlo` | The **loader** the game loads at its start. Small and rarely changed. |
 | `plugins\mxb_tracktalk_data\tracktalk_core.dll` | The voice chat itself (the **core**). |
 | `plugins\mxb_tracktalk_data\web\` | The sound engine (runs in a hidden WebView2). |
+| `plugins\mxb_tracktalk_data\lang\` | TrackTalk's own translations (`<language>.json`), read by TrackTalk and handed to MXB-UI for its settings pages. Nothing is sent anywhere. |
 | `Documents\PiBoSo\MX Bikes\tracktalk\settings.ini` | Settings (also editable without MXB-UI). |
 | `%LOCALAPPDATA%\MXBTrackTalk\tracktalk.log` | Log. |
 
 TrackTalk is **hot-swappable** (since 0.4.0): the loader runs a private copy of the core, so an update can replace the core
 while the game runs. A new core is taken over **only in the menus, never during a race** – or at once when the player
-installs an MXB-UI update himself. Only a new loader needs a game restart (MXB-UI then shows "Restart MX Bikes").
+installs TrackTalk's update in MXB-UI's update window. Only a new loader needs a game restart (MXB-UI then shows "Restart MX Bikes").
 
 **Off until switched on:** on a new installation TrackTalk is off. With MXB-UI its setup window opens once at the first start
 (main menu); later: F8 > MXB TrackTalk. Without MXB-UI: hold the card key (I) on the track for a second - on / off.
