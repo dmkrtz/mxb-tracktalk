@@ -194,7 +194,7 @@
     try { ws = new WebSocket(url); } catch (e) { status("voice service address is invalid"); retryAt = Date.now() + 10000; return; }
     ws.onopen = function () { send({ type: "join", token: token }); };
     ws.onmessage = function (ev) { var m; try { m = JSON.parse(ev.data); } catch (e) { return; } onSignal(m); };
-    ws.onclose = function () { if (ws) { ws = null; joined = false; closeAll(); retryAt = Date.now() + 5000; } };
+    ws.onclose = function (ev) { if (ws) { log("signalling closed: code " + (ev && ev.code) + (ev && ev.reason ? " (" + ev.reason + ")" : "") + (ev && ev.wasClean ? "" : ", not clean") + ", joined " + (joined ? "yes" : "no") + ", riders " + Object.keys(inRoom).length); ws = null; joined = false; closeAll(); retryAt = Date.now() + 5000; } };
     ws.onerror = function () {};
   }
   function disconnect() {
@@ -209,7 +209,7 @@
     else if (m.type === "peer-join") { inRoom[m.num] = 1; /* they call us */ }
     else if (m.type === "peer-leave") { delete inRoom[m.num]; closePeer(m.num); }
     else if (m.type === "signal") onPeerSignal(m.from, m.data || {});
-    else if (m.type === "error") { status("voice service: " + m.error); retryAt = Date.now() + 30000; disconnect(); }
+    else if (m.type === "error") { log("signalling error from the voice service: " + m.error); status("voice service: " + m.error); retryAt = Date.now() + 30000; disconnect(); }
   }
 
   // ---------------------------------------------------------------- peers
