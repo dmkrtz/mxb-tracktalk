@@ -2,6 +2,15 @@
 
 All notable changes, newest first. MXB-UI's update window shows the points of the version it offers.
 
+## 1.0.28 - 2026-12-16
+- **Private by default**: voice goes only through a relay (Cloudflare Realtime TURN, the voice service's own relay as the fallback) - the other riders no longer see your IP address. The relay cannot hear the voice; it stays encrypted from rider to rider.
+- **Direct connections (peer to peer)** (General > Connection): an encrypted connection straight to the riders you talk to - a little less delay; as with any direct connection, your IP addresses can then be visible to each other in the connection data (never in the game). Riders with either setting hear each other. Changing it connects again at once.
+- The General page shows how many of your connections go through the relay, and the connection quality (round trip, loss).
+- **A poor connection is seen**: a rider whose link loses a lot or lags shows the connection icon in the voice list.
+- **Noise guard**: a microphone that stays loud without any pause for 20 s (a fan, a stuck key, music, someone jamming) is held back
+  until it was quiet for 2 s - you see "Microphone held back"; a rider who sends such noise is muted for you for 60 s.
+- The voice service adds up how much goes through the relays per month (numbers only) - for the operator's relay allowance.
+
 ## 1.0.27 - 2026-12-15
 - **Own translations**: TrackTalk brings its texts in German, French, Spanish, Italian, Portuguese, Russian and Finnish itself (language files in its data folder) - MXB-UI 1.1.0 and newer shows its settings pages, status line and "About" text in the interface language.
 

@@ -32,22 +32,33 @@ name or ordinal) to a function that only notes the destination address and passe
 you switch TrackTalk off). **This happens only while TrackTalk is switched on** (before 1.0.23 it also ran while it was off).
 Nothing the game sends is changed or read beyond the address.
 
-### Voice: peer to peer, encrypted
+### Voice: from rider to rider, encrypted - through a relay by default
 
-Voice goes **directly between the riders** (WebRTC, Opus, end-to-end encrypted with DTLS-SRTP). There is no voice server
-in between. Your local network addresses are filtered out before anything is exchanged – only the public address that
-the connection needs is used. **That means the riders in your room (and the STUN server, `stun.cloudflare.com`, which only tells your
-PC its public address) get to see your public IP address** - this is how a direct voice link works, and the reason TrackTalk is
-off until you switch it on. (There is no relay server yet: on a few strict networks two riders cannot connect; they
-are shown as "no link". The client would use a relay (TURN) if the service ever offers one.)
+Voice goes from rider to rider (WebRTC, Opus, end-to-end encrypted with DTLS-SRTP between the two riders). Since 1.0.28 it goes
+**only through a relay (TURN)** unless you allow direct connections: Cloudflare Realtime TURN (the nearest Cloudflare location), or
+the voice service's own relay on mxb-mods.com when Cloudflare is not available. The relay only forwards the encrypted packets - it
+cannot hear the voice. **The other riders then see only the relay's address, never your IP address.** The relay's operator
+(Cloudflare or mxb-mods.com) sees your IP address, as any server you connect to does.
+
+**Direct connections (peer to peer)** (TrackTalk's settings, General > Connection, or `direct=1` in settings.ini): voice may then also
+go over an encrypted connection straight from rider to rider - a little less delay. As with any direct connection, **your public IP
+address can then be visible to the riders you talk to** in the connection data (never in the game), and to the STUN server
+(`stun.cloudflare.com`, which only tells your PC its public address). Riders with either setting hear each other: a rider who allows
+direct connections reaches a relay-only rider through that rider's relay. Your local network addresses are never sent. The settings page
+shows how many of your connections go through the relay.
+
+Without any relay offered by the voice service a relay-only rider cannot connect (the log says so); with direct connections a few
+strict network combinations could not connect without a relay either - they are shown as "no link".
+
 
 ### What TrackTalk sends and keeps
 
 | Where | What | Why |
 |---|---|---|
 | `servers.mxb-mods.com` (the room token) | a random **install id** (made by TrackTalk, kept in its settings.ini), plugin version, your **Steam ID (the game GUID)**, rider name, race number, server name / address, track | the room is the server you are on; the token proves who is in it |
-| `voice.mxb-mods.com` (signalling) | the token, WebRTC offers and answers, and a status line on every change (at most once a second): version, rider name, microphone on / off and mode, **whether you are transmitting right now**, range, noise filter, number of links, round trip, loss, relay count | so the riders find each other; the status is shown to the service's operator with the Steam ID so abuse can be reported; kept in memory only |
-| the other riders | your voice (only while you talk and a rider is in range) and your public IP address | the voice itself |
+| `voice.mxb-mods.com` (signalling) | the token, WebRTC offers and answers, and a status line on every change (at most once a second): version, rider name, microphone on / off and mode, **whether you are transmitting right now**, range, noise filter, number of links, round trip, loss, relay count, whether direct connections are allowed, and the amounts that went through your relay since the last status (bytes, link seconds) | so the riders find each other; the status is shown to the service's operator with the Steam ID so abuse can be reported; kept in memory only. The relay amounts are only added to monthly and daily totals (no rider, room or address) - the operator watches the relay allowance |
+| the relay (Cloudflare Realtime TURN, or mxb-mods.com's own TURN as the fallback) | your IP address and your voice, encrypted end to end - the relay cannot hear it | so the voice reaches the riders without them seeing your IP address |
+| the other riders | your voice (only while you talk and a rider is in range); your public IP address in the connection data **only with "Direct connections" on** (never in the game) | the voice itself |
 | nowhere | positions, chat, your PC, files | - |
 
 On your PC: `tracktalk/settings.ini` and `tracktalk/rider_volume.txt` in the game's save folder (the volumes you set per rider - **with the riders' names**), the log
