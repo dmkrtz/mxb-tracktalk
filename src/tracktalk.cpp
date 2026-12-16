@@ -65,7 +65,7 @@ static std::string W2U(const std::wstring& w) { int n = WideCharToMultiByte(CP_U
 static std::string Esc(const std::string& s) { std::string o; for (char c : s) { if (c == '"' || c == '\\') o += '\\'; if ((unsigned char)c < 0x20) continue; o += c; } return o; }
 
 // ---------------------------------------------------------------- settings
-// voice range in metres: 5 to 50 (the owner 2026-12-14 - further than 50 m is no "proximity" chat any more); 30 to start
+// voice range in metres: 5 to 50 (2026-12-14: further than 50 m is no "proximity" chat any more); 30 to start
 static const int kRangeMin = 5, kRangeMax = 50;
 struct Cfg {
     int enabled = 0, volume = 100, mic = 100, range = 30, mode = 0, ptt = 'P', muteAll = 0, vad = 50;   // (P and I: free in the game's default controls - V changes the view, F7 shows telemetry)

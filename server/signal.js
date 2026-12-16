@@ -10,12 +10,12 @@
 //   client -> {"type":"refresh","token"}         (a newer token of the same room/rider; keeps the connection valid)
 //   client -> {"type":"signal","to":num,"data"}  server -> to that peer {"type":"signal","from":num,"data"}
 //   client -> {"type":"leave"}                   server -> others {"type":"peer-join","num"} / {"type":"peer-leave","num"}
-//   client -> {"type":"stat","ver","name","mic","tx","mode","range","links","rtt","loss","relay","filter"}   every ~10 s, kept for the admin view
+//   client -> {"type":"stat","ver","name","mic","tx","mode","range","links","rtt","loss","relay","direct","filter","use"}  on change, else ~10 s; admin view
 // Admin view (see who is connected where, for debugging - never any sound, it does not pass here):
 //   https://voice.mxb-mods.com/ (password login, scrypt hash from VOICE_ADMIN_HASH - set by the operator; session cookie,
 //   login attempts limited) and http://127.0.0.1:8792/ (localhost only,
 //   no login), /state = JSON. Rooms with the server's name
-//   (servers.mxb-mods.com list), riders with their last status, the last 300 events. Memory only, nothing is stored.
+//   (servers.mxb-mods.com list), riders with their last status, the last 300 events. Memory only (except anonymous usage sums, see VOICE_USAGE_FILE).
 //   server -> {"type":"error","error":"token"|"expired"|"full"|"rate"|"proto"}
 // Relays (TURN): Cloudflare Realtime TURN (VOICE_CF_TURN_KEY_ID + VOICE_CF_TURN_TOKEN) and / or our own (VOICE_TURN_URLS + VOICE_TURN_SECRET),
 //   see iceFor below.

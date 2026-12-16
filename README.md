@@ -62,7 +62,7 @@ Design decisions and why:
 | `stun.cloudflare.com` | STUN, to find the public address for direct connections (only when you allow them). |
 
 Privacy: local network addresses are removed from everything exchanged; only the public address the connection needs is
-used. The services keep their state in memory only.
+used. The services keep rider and room state in memory only (plus anonymous relay usage sums on disk).
 
 ## Repository layout
 
