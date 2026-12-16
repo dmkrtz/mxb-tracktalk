@@ -58,7 +58,7 @@ Design decisions and why:
 |---|---|
 | `wss://voice.mxb-mods.com/ws` | Signalling (introduces the riders of a room). Setting `server=`. |
 | `https://servers.mxb-mods.com/api/voice/join` | The room token (server name, track, rider, GUID → room) - always TrackTalk's own request. Setting `api=`. |
-| Cloudflare Realtime TURN (credentials per rider from the voice service), the voice service's own TURN as the fallback | The relay that carries the encrypted voice by default. |
+| Cloudflare Realtime TURN (credentials per rider from the voice service), the voice service's own TURN offered as a second route | The relay that carries the encrypted voice by default. |
 | `stun.cloudflare.com` | STUN, to find the public address for direct connections (only when you allow them). |
 
 Privacy: local network addresses are removed from everything exchanged; only the public address the connection needs is

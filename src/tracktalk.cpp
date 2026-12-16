@@ -77,7 +77,7 @@ struct Cfg {
     int overlay = 0, overlayKey = 'I';     // card: 0 auto, 1 always, 2 off (the key still opens it)
     int list = 1, listCorner = 0, listSize = 100;   // voice list (who you hear, who speaks, your microphone): on, corner 0 top left / 1 top right / 2 bottom left / 3 bottom right, size %
     std::string micDevice;                 // microphone by its name ("" = the Windows default) - names stay the same across restarts, ids may not
-    std::string server = "wss://voice.mxb-mods.com/ws";   // signalling service (later on mxb-mods.com)
+    std::string server = "wss://voice.mxb-mods.com/ws";   // signalling service (mxb-mods.com)
     std::string api = "servers.mxb-mods.com";              // the room token without MXB-UI (POST /api/voice/join, https)
 };
 static Cfg g_cfg; static std::mutex g_cfgMx; static std::atomic<int> g_cfgVer{1};
