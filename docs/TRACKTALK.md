@@ -100,6 +100,19 @@ Three microphone modes plus listen-only:
 In every mode your microphone sends only while the game window is in front: in another program nobody hears you
 (you still hear the others). **Talk while the game is in the background** (Settings, Talking) switches that off.
 
+### Noise guard
+
+Speech has pauses. A microphone that stays loud **without any pause for 20 seconds** (a fan, a stuck key, music, someone jamming)
+is not sent: TrackTalk holds your microphone back until it was quiet for 2 seconds and shows "Microphone held back" in its status. The same
+check runs on every rider you hear: one who sends such noise is muted **for you** for 60 seconds (it does not affect anybody else). It
+listens to the level only; nothing is recorded or sent for it.
+
+### Connection quality
+
+Every 10 seconds TrackTalk measures the round trip and the loss of each link. The General page shows how many of your links go through the relay and the
+worst one's quality - **good** (under 3 % lost and under 250 ms), **fair** (3 % or 250 ms and more) or **poor** (10 % lost or 500 ms and more). A rider whose link is
+poor shows the connection icon (amber) in the voice list, so you know the voice breaks up because of the connection and not because he is silent.
+
 ### On screen
 
 - **Voice list** (top left by default): you and the riders you hear, closest first, with a green ring while someone speaks.
@@ -131,6 +144,7 @@ points). Since 1.0.26 the update description comes from this repository's releas
 Stable / Preview), signed with TrackTalk's **own** key: MXB-UI checks the signature against the public key compiled into
 TrackTalk (`MXBUI_UPDATE_INFO` in `src/tracktalk.cpp`) and the ZIP's SHA-256 before it installs anything. 1.0.25 and older
 still look at MXB-UI's release `updates` (signed with MXB-UI's key) - it offers them the same version, so they move over.
+Since MXB-UI 1.1.3 (Preview) the channel can be chosen for TrackTalk alone: Settings > Interface > Updates > **Plugin Updates** (Default, Stable or Preview).
 Updates come only through MXB-UI: without MXB-UI TrackTalk never downloads or installs anything by itself - get a new
 version from GitHub or mxb-mods.com.
 
@@ -218,7 +232,7 @@ std::string ReadTrackTalk() {
 | `riders` | Everybody **else** in the voice room (empty unless `conn` is `"connected"`). Riders without TrackTalk are not listed. |
 | `riders[].num` | Race number – match it with the game's rider data (`RaceAddEntry`, `RaceClassification`, `RaceTrackPosition`). |
 | `riders[].name` | The name TrackTalk knows (`""` if none). |
-| `riders[].status` | `"voice"` (connected, microphone on), `"micOff"` (connected, listening only), `"noLink"` (in the room, no direct connection yet). |
+| `riders[].status` | `"voice"` (connected, microphone on), `"micOff"` (connected, listening only), `"noLink"` (in the room, no voice link yet - or a poor link, shown as in the voice list). |
 | `riders[].talking` | You hear this rider talking right now (you are within his range and he is not muted by you). |
 | `riders[].range` | This rider's range in metres – how far **his** voice goes (0 = not known yet, e.g. an older TrackTalk on his side). |
 
@@ -230,7 +244,7 @@ Ranges are **speaking** radii. With the positions you already get from the game 
 - A circle around a rider with his `range`: everybody inside it hears **him**. So *you hear him* when your distance to
   him is at most his `range`.
 - `talking` is a good trigger for highlighting a rider (for example a pulsing ring), `status` for an icon
-  (`micOff` = muted microphone, `noLink` = not connected).
+  (`micOff` = muted microphone, `noLink` = no working link).
 
 Example: whether rider `r` can hear you (x / z from `RaceTrackPosition`, metres; y is up):
 

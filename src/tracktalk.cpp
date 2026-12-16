@@ -9,8 +9,9 @@
 //     The API finds the server's address by its name in its server list; to tell servers of the same name apart (and LAN
 //     servers) srvaddr.h watches where the game sends its UDP packets: the sendto entry of the game's import table points to a
 //     function that only counts destinations and passes every packet on unchanged (put back at the end).
-//   - Sound: a hidden WebView2 (own browser data folder) runs voice.html: microphone, WebRTC directly between the players
-//     (end-to-end encrypted), 3D sound with Web Audio. The signalling service only introduces the players to each other.
+//   - Sound: a hidden WebView2 (own browser data folder) runs voice.html: microphone, WebRTC from rider to rider (end-to-end
+//     encrypted; through a relay (TURN) unless the rider allows direct connections), 3D sound with Web Audio. The signalling service only
+//     introduces the players to each other.
 //   - Settings: Documents\PiBoSo\MX Bikes\tracktalk\settings.ini (written with all keys on the first start, read again
 //     when it changes); with MXB-UI also in its settings window (F8, mxbui_plugin_api.h).
 #include <windows.h>
