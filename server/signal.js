@@ -11,6 +11,9 @@
 //   client -> {"type":"signal","to":num,"data"}  server -> to that peer {"type":"signal","from":num,"data"}
 //   client -> {"type":"leave"}                   server -> others {"type":"peer-join","num"} / {"type":"peer-leave","num"}
 //   client -> {"type":"stat","ver","name","mic","tx","mode","range","links","rtt","loss","relay","direct","filter","use"}  on change, else ~10 s; admin view
+// FPV drone relay (MXB FPV Drone): wss://.../fpv - separate rooms "fpv:<ip:port>" (token of /api/voice/join with scope "fpv"), never mixed with
+//   voice rooms. client -> {"type":"join","token"} -> {"type":"welcome","you":num}; then binary frames (pose packets, 1..64 bytes) from the client;
+//   the server forwards each one to the others in the room as [num lo, num hi, ...payload] and keeps nothing. Limits: FPV_MAX_ROOM peers, FPV_RATE packets/s.
 // Admin view (see who is connected where, for debugging - never any sound, it does not pass here):
 //   https://voice.mxb-mods.com/ (password login, scrypt hash from VOICE_ADMIN_HASH - set by the operator; session cookie,
 //   login attempts limited) and http://127.0.0.1:8792/ (localhost only,
@@ -34,6 +37,7 @@ if (!SECRET) { console.error("VOICE_TOKEN_SECRET is not set"); process.exit(2); 
 delete process.env.VOICE_TOKEN_SECRET;   // (not passed on to anything else)
 const ADMIN_HASH = process.env.VOICE_ADMIN_HASH || ""; delete process.env.VOICE_ADMIN_HASH;
 
+const FPV_MAX_ROOM = 16, FPV_RATE = 30, FPV_MAX_PKT = 64;   // drones per room, packets per second per sender, bytes per packet
 const MAX_ROOM = 64, MAX_MSG = 16384, MAX_RATE = 60;   // peers per room, bytes per message, messages per second
 const ADMIN_PORT = parseInt(arg("--admin-port", process.env.VOICE_ADMIN_PORT || "8792"), 10);
 // ICE servers for the clients (in "welcome"): STUN always; TURN when VOICE_TURN_URLS (comma separated, e.g.
@@ -131,12 +135,49 @@ function frame(text) {
   else { h = Buffer.alloc(10); h[1] = 127; h.writeBigUInt64BE(BigInt(d.length), 2); }
   h[0] = 0x81; return Buffer.concat([h, d]);
 }
+function bframe(buf) {   // server -> client binary frame (payload < 126 bytes)
+  return Buffer.concat([Buffer.from([0x82, buf.length]), buf]);
+}
 function ctrl(op, payload) { const p = payload || Buffer.alloc(0); return Buffer.concat([Buffer.from([0x80 | op, p.length]), p]); }
 
 const rooms = new Map();   // room -> Map(num -> conn)
+const fpvRooms = new Map();   // "fpv:ip:port" -> Map(num -> conn)
 let nextId = 1;
 function roomSend(room, exceptNum, obj) { const r = rooms.get(room); if (!r) return; const f = frame(JSON.stringify(obj)); for (const [n, c] of r) if (n !== exceptNum) c.raw(f); }
+function fpvLeave(c) {
+  if (!c.fpvRoom) return;
+  const r = fpvRooms.get(c.fpvRoom);
+  if (r && r.get(c.num) === c) { r.delete(c.num); if (!r.size) fpvRooms.delete(c.fpvRoom); event(c.fpvRoom, c.num, "fpv leave"); }
+  c.fpvRoom = null; c.room = null;
+}
+function fpvMessage(c, m) {
+  if (m.type === "leave") { fpvLeave(c); return; }
+  if (m.type !== "join" && m.type !== "refresh") return c.err("proto");
+  const v = verify(m.token);
+  if (v.error) { event(c.fpvRoom, c.num, "refused", v.error); return c.err(v.error); }
+  if (!v.room.startsWith("fpv:") || v.num < 1 || v.num > 999) return c.err("token");
+  if (m.type === "refresh") { if (c.fpvRoom === v.room && c.num === v.num) c.exp = v.exp; else c.err("token"); return; }
+  fpvLeave(c);
+  let r = fpvRooms.get(v.room); if (!r) { r = new Map(); fpvRooms.set(v.room, r); }
+  const old = r.get(v.num);
+  if (old && old !== c && old.guid && v.guid && old.guid !== v.guid) { event(v.room, v.num, "refused", "number in use"); return c.err("number in use"); }
+  if (old && old !== c) { old.err("replaced"); fpvLeave(old); old.close(); }
+  if (r.size >= FPV_MAX_ROOM) { event(v.room, v.num, "refused", "full"); return c.err("full"); }
+  c.fpvRoom = v.room; c.room = v.room; c.num = v.num; c.exp = v.exp; c.guid = v.guid || "";
+  r.set(v.num, c);
+  event(v.room, v.num, "fpv join");
+  c.send({ type: "welcome", you: v.num });
+}
+function fpvPacket(c, data) {
+  if (!c.fpvRoom || data.length < 1 || data.length > FPV_MAX_PKT) return;
+  const s = Math.floor(Date.now() / 1000); if (s !== c.fpvSecond) { c.fpvSecond = s; c.fpvCount = 0; }
+  if (++c.fpvCount > FPV_RATE) return;   // (dropped silently: too many)
+  const r = fpvRooms.get(c.fpvRoom); if (!r) return;
+  const f = bframe(Buffer.concat([Buffer.from([c.num & 255, c.num >> 8]), data]));
+  for (const [n, o] of r) if (n !== c.num) o.raw(f);
+}
 function leave(c) {
+  if (c.fpvRoom) return fpvLeave(c);
   if (!c.room) return;
   const r = rooms.get(c.room);
   if (r && r.get(c.num) === c) { r.delete(c.num); roomSend(c.room, c.num, { type: "peer-leave", num: c.num }); if (!r.size) rooms.delete(c.room); event(c.room, c.num, "leave"); }
@@ -145,9 +186,11 @@ function leave(c) {
 function onMessage(c, text) {
   let m; try { m = JSON.parse(text); } catch (e) { return c.err("proto"); }
   if (!m || typeof m.type !== "string") return c.err("proto");
+  if (c.fpv) return fpvMessage(c, m);
   if (m.type === "join" || m.type === "refresh") {
     const v = verify(m.token);
     if (v.error) { event(c.room, c.num, "refused", v.error); return c.err(v.error); }
+    if (v.room.startsWith("fpv:")) return c.err("token");   // (a relay token is no voice token)
     if (m.type === "refresh") { if (c.room === v.room && c.num === v.num) c.exp = v.exp; else c.err("token"); return; }
     leave(c);
     // the relay credentials first (Cloudflare's API, at most 4 s): the rider enters the room only with them - a peer that calls him
@@ -268,18 +311,20 @@ const server = http.createServer((req, res) => {
   if (req.url !== "/healthz") return adminPublic(req, res);
   if (req.url === "/healthz") {
     let peers = 0; for (const r of rooms.values()) peers += r.size;
+    let fpv = 0; for (const r of fpvRooms.values()) fpv += r.size;
     res.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-    return res.end(JSON.stringify({ ok: true, rooms: rooms.size, peers }));
+    return res.end(JSON.stringify({ ok: true, rooms: rooms.size, peers, fpvRooms: fpvRooms.size, fpvPeers: fpv }));
   }
   res.writeHead(404); res.end();
 });
 server.on("upgrade", (req, sock) => {
   const key = req.headers["sec-websocket-key"];
-  if (!req.url.startsWith("/ws") || !key || (req.headers.upgrade || "").toLowerCase() !== "websocket") { sock.destroy(); return; }
+  const isFpv = req.url.split("?")[0] === "/fpv";
+  if (!(isFpv || req.url.startsWith("/ws")) || !key || (req.headers.upgrade || "").toLowerCase() !== "websocket") { sock.destroy(); return; }
   const accept = crypto.createHash("sha1").update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
   sock.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n");
   sock.setNoDelay(true);
-  const c = { id: nextId++, room: null, num: -1, exp: 0, alive: true, buf: Buffer.alloc(0), count: 0, second: 0,
+  const c = { id: nextId++, fpv: isFpv, fpvRoom: null, fpvCount: 0, fpvSecond: 0, room: null, num: -1, exp: 0, alive: true, buf: Buffer.alloc(0), count: 0, second: 0,
     raw: (f) => { if (!sock.destroyed) sock.write(f); },
     send: (o) => c.raw(frame(JSON.stringify(o))),
     err: (e) => c.send({ type: "error", error: e }),
@@ -300,6 +345,7 @@ server.on("upgrade", (req, sock) => {
       if (op === 0x8) { c.close(); return; }
       if (op === 0x9) { c.raw(ctrl(0xA, data)); continue; }
       if (op === 0xA) { c.alive = true; continue; }
+      if (op === 0x2) { if (c.fpv) fpvPacket(c, data); continue; }   // binary: pose packets of the relay only
       if (op !== 0x1) continue;   // (text only; no fragmented frames expected from browsers for these small messages)
       const s = Math.floor(Date.now() / 1000); if (s !== c.second) { c.second = s; c.count = 0; }
       if (++c.count > MAX_RATE) { c.err("rate"); continue; }
@@ -364,7 +410,7 @@ http.createServer((req, res) => {
 setInterval(() => {   // keepalive, and tokens that ran out (a client sends "refresh" every minute)
   const now = Math.floor(Date.now() / 1000);
   for (const c of conns) {
-    if (!c.alive || (c.room && c.exp + 60 < now)) { c.err(c.alive ? "expired" : "timeout"); leave(c); c.sock.destroy(); continue; }
+    if (!c.alive || ((c.room || c.fpvRoom) && c.exp + 60 < now)) { c.err(c.alive ? "expired" : "timeout"); leave(c); c.sock.destroy(); continue; }
     c.alive = false; c.raw(ctrl(0x9));
   }
 }, 30000);
