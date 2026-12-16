@@ -12,3 +12,5 @@
 # build output (build.ps1, CI)
 /build/
 /dist/
+server/voice-usage.json
+server/voice-usage.json.tmp

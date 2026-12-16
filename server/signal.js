@@ -78,6 +78,32 @@ async function iceFor(num) {
   if (own) ice.push(own);
   return ice;
 }
+// Relay usage per month and day (the admin view: Cloudflare's TURN allowance - 1000 GB a month free): the clients (TrackTalk 1.0.28+)
+// report what went through their own relay since their last status (bytes Cloudflare / our own TURN, link seconds relayed / direct).
+// Only these sums are kept - no rider, room or address - in VOICE_USAGE_FILE (default: voice-usage.json next to this file).
+const USAGE_FILE = process.env.VOICE_USAGE_FILE || require("path").join(__dirname, "voice-usage.json");
+let usage = { months: {}, days: {} }, usageDirty = false, usageWarned = false;
+try { const u = JSON.parse(require("fs").readFileSync(USAGE_FILE, "utf8")); if (u && u.months && u.days) usage = u; } catch (e) {}
+function usageAdd(u) {
+  const n = (v, hi) => (Number.isFinite(v) && v > 0 ? Math.min(v, hi) : 0);
+  const add = { cf: n(u.cf, 2e7), own: n(u.own, 2e7), rs: n(u.rs, 64 * 120), ds: n(u.ds, 64 * 120) };
+  if (!add.cf && !add.own && !add.rs && !add.ds) return;
+  const d = new Date().toISOString().slice(0, 10), m = d.slice(0, 7);
+  for (const [tab, key] of [[usage.months, m], [usage.days, d]]) {
+    const t = tab[key] || (tab[key] = { cf: 0, own: 0, rs: 0, ds: 0 });
+    for (const k of Object.keys(add)) t[k] += add[k];
+  }
+  usageDirty = true;
+}
+function usageSave() {
+  if (!usageDirty) return; usageDirty = false;
+  const keep = (tab, n) => Object.keys(tab).sort().slice(0, -n).forEach((k) => delete tab[k]);
+  keep(usage.months, 24); keep(usage.days, 62);
+  try { require("fs").writeFileSync(USAGE_FILE + ".tmp", JSON.stringify(usage)); require("fs").renameSync(USAGE_FILE + ".tmp", USAGE_FILE); usageWarned = false; }
+  catch (e) { if (!usageWarned) { usageWarned = true; log(`usage: cannot write ${USAGE_FILE} (${e.code || e.name})`); } }
+}
+setInterval(usageSave, 60000);
+for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, () => { usageSave(); process.exit(0); });
 const events = [];   // admin view: [{t, room, num, ev, info}] - the last 300
 function event(room, num, ev, info) { events.push({ t: Date.now(), room: room || "", num: num, ev: ev, info: info || "" }); if (events.length > 300) events.shift(); }
 const log = (...a) => console.log(new Date().toISOString(), ...a);
@@ -164,7 +190,8 @@ function onRoomMessage(c, m) {
     c.stat = { at: Date.now(), ver: String(m.ver || "").slice(0, 16), name: String(m.name || "").slice(0, 64), mic: !!m.mic, tx: !!m.tx,
                mode: Number.isInteger(m.mode) ? m.mode : -1, range: n(m.range, 0, 1000), filter: n(m.filter, 0, 9),
                links: Array.isArray(m.links) ? Math.min(m.links.length, 64) : n(m.links, 0, 64),
-               rtt: n(m.rtt, 0, 100000), loss: n(m.loss, 0, 100), relay: n(m.relay, 0, 64) };
+               rtt: n(m.rtt, 0, 100000), loss: n(m.loss, 0, 100), relay: n(m.relay, 0, 64), direct: m.direct === 1 };
+    if (m.use && typeof m.use === "object") usageAdd(m.use);
     return;
   }
 }
@@ -302,21 +329,29 @@ function adminState() {
     riders.sort((a, b) => a.num - b.num);
     out.push({ room, server: names[room] || null, riders });
   }
-  return { now: Date.now(), rooms: out, events: events.slice(-120).reverse() };
+  const d = new Date().toISOString().slice(0, 10), m = d.slice(0, 7), z = { cf: 0, own: 0, rs: 0, ds: 0 };
+  return { now: Date.now(), rooms: out, events: events.slice(-120).reverse(),
+           usage: { month: m, thisMonth: usage.months[m] || z, today: usage.days[d] || z, months: usage.months, freeGB: 1000 } };
 }
 const ADMIN_HTML = `<!doctype html><meta charset="utf-8"><title>MXB TrackTalk - voice rooms</title>
 <style>body{font:14px Segoe UI,Arial,sans-serif;background:#16171a;color:#e6e6e6;margin:20px}h1{font-size:20px}h2{font-size:16px;margin:22px 0 6px}
 table{border-collapse:collapse;width:100%;margin-bottom:8px}td,th{padding:5px 8px;border-bottom:1px solid #2c2e33;text-align:left;font-variant-numeric:tabular-nums}
 th{color:#9a9a9a;font-weight:600}.ok{color:#7cd63c}.off{color:#e6463c}.dim{color:#8a8a8a}.box{background:#1e2024;border-radius:10px;padding:10px 14px;margin-bottom:12px}
-small{color:#8a8a8a}</style><h1>MXB TrackTalk - voice rooms <small id=t></small></h1><div id=r></div><h2>Events</h2><div class=box><table id=e></table></div>
+small{color:#8a8a8a}.bar{height:8px;background:#2c2e33;border-radius:4px;overflow:hidden;margin:6px 0 4px}.bar i{display:block;height:100%;background:#5ccf3c}.bar i.warn{background:#e6a23c}.bar i.over{background:#e6463c}
+</style><h1>MXB TrackTalk - voice rooms <small id=t></small></h1><h2>Relay usage</h2><div class=box id=u></div><div id=r></div><h2>Events</h2><div class=box><table id=e></table></div>
 <script>
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"})[c]);
 const ago=t=>{const s=Math.round((Date.now()-t)/1000);return s<60?s+" s":s<3600?Math.round(s/60)+" min":Math.round(s/3600)+" h"};
 const MODE=["push to talk","voice activation","always on","listen only"];
 async function tick(){try{const j=await (await fetch("state?n="+crypto.randomUUID(),{cache:"no-store",credentials:"same-origin"})).json();
+const U=j.usage;if(U){const gb=b=>(b/1e9).toFixed(b<1e9?3:1)+" GB",h=s=>(s/3600).toFixed(1)+" h",mo=U.thisMonth,pct=Math.min(100,100*mo.cf/(U.freeGB*1e9));
+document.getElementById("u").innerHTML='<b>'+esc(U.month)+'</b> - Cloudflare TURN: <b>'+gb(mo.cf)+'</b> of '+U.freeGB+' GB free ('+pct.toFixed(1)+' %)'+
+'<div class=bar><i class="'+(pct>=100?"over":pct>=80?"warn":"")+'" style="width:'+pct+'%"></i></div>'+
+'our own TURN: '+gb(mo.own)+' - voice links: '+h(mo.rs)+' through a relay, '+h(mo.ds)+' direct'+
+'<br><small>Today: Cloudflare '+gb(U.today.cf)+', own '+gb(U.today.own)+', links '+h(U.today.rs)+' relayed / '+h(U.today.ds)+' direct. Measured by the TrackTalk clients (1.0.28 and newer) - an estimate; the exact numbers are in the Cloudflare dashboard (Realtime > TURN). Link time = rider pairs, both sides counted.</small>';}
 document.getElementById("t").textContent=j.rooms.length+" room(s), "+j.rooms.reduce((a,r)=>a+r.riders.length,0)+" rider(s) - "+new Date(j.now).toLocaleTimeString();
 document.getElementById("r").innerHTML=j.rooms.map(r=>'<h2>'+esc(r.server?r.server.name:"(unknown server)")+' <small>'+esc(r.room)+(r.server&&r.server.track?" - "+esc(r.server.track):"")+'</small></h2><div class=box><table><tr><th>#</th><th>Rider</th><th>Steam ID</th><th>Plugin</th><th>Microphone</th><th>Sending</th><th>Range</th><th>Noise filter</th><th>Links</th><th>Round trip</th><th>Loss</th><th>Since</th><th>Status</th></tr>'+
-r.riders.map(p=>{const s=p.stat;return '<tr><td>'+p.num+'</td><td>'+esc(s?s.name:"")+'</td><td class=dim>'+esc(p.guid)+'</td><td>'+esc(s?s.ver:"?")+'</td><td class='+(s&&s.mic?"ok":"off")+'>'+(s?(s.mic?"on":"off")+" <small>"+(MODE[s.mode]||"")+"</small>":"?")+'</td><td class='+(s&&s.tx?"ok":"dim")+'>'+(s?(s.tx?"&#9679; sending":"-"):"")+'</td><td>'+(s?s.range+" m":"")+'</td><td>'+(s?(["off","normal","strong"][s.filter]||""):"")+'</td><td>'+(s?s.links+"/"+(r.riders.length-1)+(s.relay?" <small>("+s.relay+" relayed)</small>":""):"")+'</td><td>'+(s&&s.rtt?s.rtt+" ms":"")+'</td><td class='+(s&&s.loss>=5?"off":"")+'>'+(s&&s.links?s.loss+" %":"")+'</td><td>'+ago(p.since)+'</td><td class=dim>'+(s?"status "+ago(s.at)+" ago":"no status yet")+'</td></tr>'}).join("")+'</table></div>').join("")||'<div class="box dim">Nobody in voice right now.</div>';
+r.riders.map(p=>{const s=p.stat;return '<tr><td>'+p.num+'</td><td>'+esc(s?s.name:"")+'</td><td class=dim>'+esc(p.guid)+'</td><td>'+esc(s?s.ver:"?")+'</td><td class='+(s&&s.mic?"ok":"off")+'>'+(s?(s.mic?"on":"off")+" <small>"+(MODE[s.mode]||"")+"</small>":"?")+'</td><td class='+(s&&s.tx?"ok":"dim")+'>'+(s?(s.tx?"&#9679; sending":"-"):"")+'</td><td>'+(s?s.range+" m":"")+'</td><td>'+(s?(["off","normal","strong"][s.filter]||""):"")+'</td><td>'+(s?s.links+"/"+(r.riders.length-1)+(s.relay?" <small>("+s.relay+" relayed)</small>":"")+(s.direct?" <small>direct allowed</small>":""):"")+'</td><td>'+(s&&s.rtt?s.rtt+" ms":"")+'</td><td class='+(s&&s.loss>=5?"off":"")+'>'+(s&&s.links?s.loss+" %":"")+'</td><td>'+ago(p.since)+'</td><td class=dim>'+(s?"status "+ago(s.at)+" ago":"no status yet")+'</td></tr>'}).join("")+'</table></div>').join("")||'<div class="box dim">Nobody in voice right now.</div>';
 document.getElementById("e").innerHTML='<tr><th>Time</th><th>Server</th><th>#</th><th>Event</th><th></th></tr>'+j.events.map(e=>'<tr><td>'+new Date(e.t).toLocaleTimeString()+'</td><td class=dim>'+esc(e.room)+'</td><td>'+(e.num>0?e.num:"")+'</td><td class='+(e.ev==="join"?"ok":e.ev==="refused"?"off":"")+'>'+e.ev+'</td><td class=dim>'+esc(e.info)+'</td></tr>').join("");
 }catch(e){document.getElementById("t").textContent="(no answer)"}}
 tick();setInterval(tick,2000);
