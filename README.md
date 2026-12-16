@@ -17,6 +17,8 @@ not ticked for a new installation). Updates come through MXB-UI's update window 
 - **Microphone modes** – push to talk (key or controller button), voice activation, always on, listen only.
 - **Voice activation that keeps up with speech** – speech band only, adapts to room noise, ignores clicks, holds through
   pauses between words, no cut-off first syllable.
+- **Noise guard** – a microphone that stays loud for 20 s without a pause (fan, stuck key, jamming) is held back; such a rider is muted for you for 60 s.
+- **Connection quality** – the settings show round trip and loss; a rider with a poor link shows the connection icon in the voice list.
 - **Private by default** – voice goes from rider to rider, end-to-end encrypted, through a relay (Cloudflare Realtime TURN, mxb-mods.com as the
   fallback): the other riders do not see your IP address. Direct peer-to-peer connections (a little less delay; the IP addresses can then
   be visible to each other in the connection data, never in the game) are a setting.
@@ -37,7 +39,7 @@ Design decisions and why:
 
 - **Positions are never sent.** The game already gives every plugin all riders' positions; each client computes the
   distances itself. Nothing to sync, nothing to cheat with.
-- **Peer to peer through a relay instead of a voice server.** End-to-end encryption (DTLS-SRTP) between the riders; the relay (TURN)
+- **Rider to rider through a relay, no voice server.** End-to-end encryption (DTLS-SRTP) between the riders; the relay (TURN)
   only forwards the encrypted packets, so the riders do not see each other's IP addresses. Riders who allow direct connections get a
   little less delay and still reach relay-only riders (through their relay).
 - **Range = speaking radius.** Each rider decides how far his voice goes; riders share their ranges, and a voice is only
@@ -56,7 +58,8 @@ Design decisions and why:
 |---|---|
 | `wss://voice.mxb-mods.com/ws` | Signalling (introduces the riders of a room). Setting `server=`. |
 | `https://servers.mxb-mods.com/api/voice/join` | The room token (server name, track, rider, GUID → room) - always TrackTalk's own request. Setting `api=`. |
-| `stun.cloudflare.com` | STUN, to find the public address for the direct connection. |
+| Cloudflare Realtime TURN (credentials per rider from the voice service), the voice service's own TURN as the fallback | The relay that carries the encrypted voice by default. |
+| `stun.cloudflare.com` | STUN, to find the public address for direct connections (only when you allow them). |
 
 Privacy: local network addresses are removed from everything exchanged; only the public address the connection needs is
 used. The services keep their state in memory only.
