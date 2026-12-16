@@ -17,6 +17,8 @@
 //   no login), /state = JSON. Rooms with the server's name
 //   (servers.mxb-mods.com list), riders with their last status, the last 300 events. Memory only, nothing is stored.
 //   server -> {"type":"error","error":"token"|"expired"|"full"|"rate"|"proto"}
+// Relays (TURN): Cloudflare Realtime TURN (VOICE_CF_TURN_KEY_ID + VOICE_CF_TURN_TOKEN) and / or our own (VOICE_TURN_URLS + VOICE_TURN_SECRET),
+//   see iceFor below.
 // Usage: node signal.js [--port 8791] [--host 127.0.0.1]     GET /healthz -> {"ok":true,"rooms":n,"peers":m}
 //   GET /counts -> {"updated":unix,"servers":{"ip:port":n}} (connected riders per game server - numbers only, public)
 "use strict";
@@ -40,12 +42,40 @@ const ADMIN_PORT = parseInt(arg("--admin-port", process.env.VOICE_ADMIN_PORT || 
 const STUN = (process.env.VOICE_STUN || "stun:stun.cloudflare.com:3478").split(",").map((s) => s.trim()).filter(Boolean);
 const TURN_URLS = (process.env.VOICE_TURN_URLS || "").split(",").map((s) => s.trim()).filter(Boolean);
 const TURN_SECRET = process.env.VOICE_TURN_SECRET || ""; delete process.env.VOICE_TURN_SECRET;
-function iceFor(num) {
-  const ice = [{ urls: STUN }];
-  if (TURN_URLS.length && TURN_SECRET) {
-    const username = `${Math.floor(Date.now() / 1000) + 12 * 3600}:${num}`;
-    ice.push({ urls: TURN_URLS, username, credential: crypto.createHmac("sha1", TURN_SECRET).update(username).digest("base64") });
-  }
+// Cloudflare Realtime TURN (anycast - the nearest edge) when VOICE_CF_TURN_KEY_ID and VOICE_CF_TURN_TOKEN are set: credentials per rider
+// from Cloudflare's API (STUN + TURN, also turns:443); our own TURN above stays in the list as a fallback, and is the only relay when the
+// API call fails. The clients use only relays unless the rider allows direct connections (TrackTalk 1.0.28+), so nobody sees a rider's
+// IP address. The key id and token are read once and removed from the environment; they are never logged.
+const CF_KEY_ID = process.env.VOICE_CF_TURN_KEY_ID || "", CF_TOKEN = process.env.VOICE_CF_TURN_TOKEN || "";
+delete process.env.VOICE_CF_TURN_KEY_ID; delete process.env.VOICE_CF_TURN_TOKEN;
+const CF_TTL = 12 * 3600, CF_API = process.env.VOICE_CF_TURN_API || "https://rtc.live.cloudflare.com/v1/turn/keys";   // (the API base: tests point it elsewhere)
+let cfFails = 0;
+async function cfIce() {
+  if (!CF_KEY_ID || !CF_TOKEN) return null;
+  try {
+    const r = await fetch(`${CF_API}/${encodeURIComponent(CF_KEY_ID)}/credentials/generate-ice-servers`, {
+      method: "POST", headers: { Authorization: "Bearer " + CF_TOKEN, "Content-Type": "application/json" },
+      body: JSON.stringify({ ttl: CF_TTL }), signal: AbortSignal.timeout(4000) });
+    if (!r.ok) { if (cfFails++ % 20 === 0) log(`cloudflare turn: http ${r.status} - our own TURN only`); return null; }
+    const j = await r.json();
+    const list = (Array.isArray(j.iceServers) ? j.iceServers : j.iceServers ? [j.iceServers] : [])
+      // (port 53 is blocked by browsers and only makes the gathering wait - Cloudflare's own advice)
+      .map((x) => ({ ...x, urls: [].concat(x.urls || []).filter((u) => !/:53(\?|$)/.test(String(u))) }))
+      .filter((x) => x.urls.length);
+    if (!list.length) { if (cfFails++ % 20 === 0) log("cloudflare turn: no servers in the answer - our own TURN only"); return null; }
+    if (cfFails) { log("cloudflare turn: working again"); cfFails = 0; }
+    return list;
+  } catch (e) { if (cfFails++ % 20 === 0) log(`cloudflare turn: ${e.name} - our own TURN only`); return null; }
+}
+function ownTurn(num) {
+  if (!TURN_URLS.length || !TURN_SECRET) return null;
+  const username = `${Math.floor(Date.now() / 1000) + 12 * 3600}:${num}`;
+  return { urls: TURN_URLS, username, credential: crypto.createHmac("sha1", TURN_SECRET).update(username).digest("base64") };
+}
+async function iceFor(num) {
+  const cf = await cfIce(), own = ownTurn(num);
+  const ice = cf ? cf.slice() : [{ urls: STUN }];
+  if (own) ice.push(own);
   return ice;
 }
 const events = [];   // admin view: [{t, room, num, ev, info}] - the last 300
@@ -94,6 +124,18 @@ function onMessage(c, text) {
     if (v.error) { event(c.room, c.num, "refused", v.error); return c.err(v.error); }
     if (m.type === "refresh") { if (c.room === v.room && c.num === v.num) c.exp = v.exp; else c.err("token"); return; }
     leave(c);
+    // the relay credentials first (Cloudflare's API, at most 4 s): the rider enters the room only with them - a peer that calls him
+    // before his "welcome" would meet a connection without a relay
+    c.joining = (c.joining || 0) + 1; const mine = c.joining;
+    iceFor(v.num).then((ice) => { if (conns.has(c) && c.joining === mine) enter(c, v, ice); });
+    return;
+  }
+  if (!c.room && m.type === "leave") { c.joining = (c.joining || 0) + 1; return; }   // (left while the relay credentials were fetched)
+  if (!c.room) return c.err("proto");
+  return onRoomMessage(c, m);
+}
+function enter(c, v, ice) {
+  {
     let r = rooms.get(v.room); if (!r) { r = new Map(); rooms.set(v.room, r); }
     const old = r.get(v.num);
     // the race number is held: only the same rider (same Steam ID in the token) may take it over - a rejoin after a crash. Anyone
@@ -105,11 +147,11 @@ function onMessage(c, text) {
     event(v.room, v.num, "join", old && old !== c ? "replaced an older connection" : "");
     const peers = [...r.keys()];
     r.set(v.num, c);
-    c.send({ type: "welcome", you: v.num, peers, ice: iceFor(v.num) });
+    c.send({ type: "welcome", you: v.num, peers, ice });
     roomSend(v.room, v.num, { type: "peer-join", num: v.num });
-    return;
   }
-  if (!c.room) return c.err("proto");
+}
+function onRoomMessage(c, m) {
   if (m.type === "signal") {
     const to = rooms.get(c.room) && rooms.get(c.room).get(m.to);
     if (to && to !== c && m.data && typeof m.data === "object") to.send({ type: "signal", from: c.num, data: m.data });
