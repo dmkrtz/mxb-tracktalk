@@ -30,7 +30,7 @@
 #include "WebView2.h"
 #include "mxbui_plugin_api.h"
 
-#define PV_VERSION "1.0.27"
+#define PV_VERSION "1.0.28"
 // updates through MXB-UI (mxbui_plugin_api.h "Updates"): MXB-UI offers TrackTalk's update in its update window and replaces
 // its files. Updates come ONLY through MXB-UI - without MXB-UI TrackTalk never downloads or installs anything by itself (the
 // player updates it from GitHub / mxb-mods.com). Its own channel (release "updates" of this repository) and its own key ("key").
@@ -71,6 +71,7 @@ struct Cfg {
     int pttPad = 0;                        // push to talk on a controller button instead (XInput button bit, 0 = none)
     int bgTalk = 0;                        // 1: the microphone may send while another program is in front (default: only with the game in front)
     int micMuted = 0, muteKey = 'M', muteMods = 1, mutePad = 0;
+    int direct = 0;                        // 1: also peer-to-peer connections (the IP addresses can be visible to each other in the connection data); 0: only through the relay (TURN)
     int filter = 1, echo = 1, agc = 1;     // microphone filters: noise 0 off / 1 normal / 2 strong (+ voice band only), echo cancellation, automatic gain   // own microphone muted (stays until pressed again); the key: Ctrl+M (mods 1 Ctrl, 2 Shift, 4 Alt) or a pad button
     int overlay = 0, overlayKey = 'I';     // card: 0 auto, 1 always, 2 off (the key still opens it)
     int list = 1, listCorner = 0, listSize = 100;   // voice list (who you hear, who speaks, your microphone): on, corner 0 top left / 1 top right / 2 bottom left / 3 bottom right, size %
@@ -87,6 +88,7 @@ static void LoadCfg() {
     g_cfg.enabled = IniInt("enabled", d.enabled); g_cfg.volume = IniInt("volume", d.volume); g_cfg.mic = IniInt("mic", d.mic);
     g_cfg.range = std::clamp(IniInt("range", d.range), kRangeMin, kRangeMax); g_cfg.mode = IniInt("mode", d.mode); g_cfg.ptt = IniInt("ptt_key", d.ptt); g_cfg.pttPad = IniInt("ptt_pad", 0); g_cfg.bgTalk = IniInt("talk_unfocused", 0) ? 1 : 0;
     g_cfg.muteAll = IniInt("mute_all", d.muteAll); g_cfg.vad = IniInt("vad", d.vad);
+    g_cfg.direct = IniInt("direct", d.direct) ? 1 : 0;
     g_cfg.filter = std::clamp(IniInt("filter", d.filter), 0, 2); g_cfg.echo = IniInt("echo", d.echo) ? 1 : 0; g_cfg.agc = IniInt("agc", d.agc) ? 1 : 0;
     g_cfg.micMuted = IniInt("mic_muted", 0) ? 1 : 0; g_cfg.muteKey = IniInt("mute_key", d.muteKey); g_cfg.muteMods = IniInt("mute_mods", d.muteMods) & 7; g_cfg.mutePad = IniInt("mute_pad", 0);
     g_cfg.overlay = std::clamp(IniInt("card", d.overlay), 0, 2); g_cfg.overlayKey = IniInt("card_key", d.overlayKey);
@@ -112,12 +114,15 @@ static void WriteDefaults() {
           ";   mute_pad: a controller button instead (see ptt_pad); mic_muted: 1 = muted now.\n"
           "; filter: noise filter 0 off, 1 normal, 2 strong (also only the voice band); echo / agc: echo cancellation / automatic gain 1 on, 0 off.\n"
           "; talk_unfocused: 1 = your microphone may also send while another program is in front (0: only with the game in front).\n"
+          "; direct: 0 = voice through the voice service's relay - the other riders do not see your IP address (default); 1 = also\n"
+          ";   encrypted peer-to-peer connections (a little less delay; your IP addresses can then be visible to each other in the\n"
+          ";   connection data, never in the game).\n"
           "; updates: through MXB-UI's update window (without MXB-UI: from GitHub / mxb-mods.com).\n"
           "; enabled: TrackTalk is off until you switch it on (with MXB-UI: the setup window at the first start, or F8; without: hold the\n"
           ";   card key - I - on the track for a second). setup_done: 1 = the first-start setup was shown.\n[voice]\n", f);
     Cfg d; fprintf(f, "enabled=%d\nvolume=%d\nmic=%d\nrange=%d\nmode=%d\nptt_key=%d\nmute_all=%d\nvad=%d\ncard=%d\ncard_key=%d\nlist=%d\nlist_corner=%d\nlist_size=%d\n", d.enabled, d.volume, d.mic, d.range, d.mode, d.ptt, d.muteAll, d.vad, d.overlay, d.overlayKey, d.list, d.listCorner, d.listSize);
-    fprintf(f, "ptt_pad=%d\nmic_device=\nmute_key=%d\nmute_mods=%d\nmute_pad=%d\nmic_muted=%d\nfilter=%d\necho=%d\nagc=%d\ntalk_unfocused=%d\nsetup_done=0\n",
-            d.pttPad, d.muteKey, d.muteMods, d.mutePad, d.micMuted, d.filter, d.echo, d.agc, d.bgTalk);
+    fprintf(f, "ptt_pad=%d\nmic_device=\nmute_key=%d\nmute_mods=%d\nmute_pad=%d\nmic_muted=%d\nfilter=%d\necho=%d\nagc=%d\ntalk_unfocused=%d\ndirect=%d\nsetup_done=0\n",
+            d.pttPad, d.muteKey, d.muteMods, d.mutePad, d.micMuted, d.filter, d.echo, d.agc, d.bgTalk, d.direct);
     fclose(f);
 }
 static std::string InstallId() {   // random, only for the API's rate limit - nothing about the PC
@@ -217,12 +222,12 @@ static std::vector<ApiRider> g_apiRiders;   // (g_roomMx)
 static std::atomic<int> g_apiConn{0}; static std::atomic<bool> g_apiTalking{false};
 static const MXBUI_Api* g_ui = nullptr; static int g_uiH = 0;
 static std::string g_uiLang, g_uiLangSent;   // MXB-UI's interface language / the one our language file was sent for (Describe)
-static std::mutex g_stMx; static std::string g_status = "Starting ..."; static int g_peers = 0;
+static std::mutex g_stMx; static std::string g_status = "Starting ..."; static int g_peers = 0, g_relayed = 0, g_rtt = 0, g_loss = 0;
 static std::atomic<bool> g_setup{false};   // the first-start setup page is open (settings.ini setup_done=0)
 static std::atomic<int> g_meter{-1}; static std::atomic<bool> g_meterOn{false}; static std::string g_meterErr;   // live microphone level (settings preview)
 static std::string Describe() {
     Cfg c; { std::lock_guard<std::mutex> g(g_cfgMx); c = g_cfg; }
-    std::string st; int peers; { std::lock_guard<std::mutex> g(g_stMx); st = g_status; peers = g_peers; }
+    std::string st; int peers, relayed, rtt, loss; { std::lock_guard<std::mutex> g(g_stMx); st = g_status; peers = g_peers; relayed = g_relayed; rtt = g_rtt; loss = g_loss; }
     const bool on = c.enabled != 0;
     auto num = [](const char* id, const char* label, int v, int mn, int mx, int step, const std::string& text, bool en, const char* tip) {
         char b[512]; snprintf(b, sizeof b, "{\"type\":\"number\",\"id\":\"%s\",\"label\":\"%s\",\"value\":%d,\"min\":%d,\"max\":%d,\"step\":%d,\"text\":\"%s\",\"slider\":true,\"enabled\":%s,\"tooltip\":\"%s\"}",
@@ -252,7 +257,7 @@ static std::string Describe() {
             { std::lock_guard<std::mutex> g(g_stMx); t = !on ? std::string("Off") : !g_meterErr.empty() ? g_meterErr : lv < 0 ? "starting the microphone ..." : std::to_string(lv) + " %"; }
             j += "{\"type\":\"meter\",\"id\":\"meter\",\"label\":\"Microphone level (live)\",\"value\":" + std::to_string(lv < 0 || !on ? 0 : lv) + ",\"on\":" + (g_meterOn ? "true" : "false") + ",\"text\":\"" + Esc(t) + "\"},";
         }
-        j += "{\"type\":\"note\",\"text\":\"The sound goes from rider to rider, encrypted. More (volume, range, filters, the voice list): the other pages, any time with F8 > MXB TrackTalk.\"},";
+        j += "{\"type\":\"note\",\"text\":\"The sound goes from rider to rider, encrypted, through a relay - the other riders do not see your IP address. More (volume, range, filters, the voice list): the other pages, any time with F8 > MXB TrackTalk.\"},";
         j += "{\"type\":\"button\",\"id\":\"setup_done\",\"label\":\"Done\"}";
         j += "]},";
     }
@@ -264,10 +269,19 @@ static std::string Describe() {
     j += num("volume", "Volume", c.volume, 0, 200, 5, std::to_string(c.volume) + " %", on, "How loud the other riders are") + ",";
     j += num("range", "Range", c.range, kRangeMin, kRangeMax, 5, std::to_string(c.range) + " m", on, "How far your voice goes - riders further away do not hear you") + ",";
     j += std::string("{\"type\":\"toggle\",\"id\":\"mute_all\",\"label\":\"Mute everyone\",\"value\":") + (c.muteAll ? "true" : "false") + ",\"enabled\":" + (on ? "true" : "false") + "},";
+    j += "{\"type\":\"heading\",\"label\":\"Connection\"},";
+    j += std::string("{\"type\":\"toggle\",\"id\":\"direct\",\"label\":\"Direct connections (peer to peer)\",\"value\":") + (c.direct ? "true" : "false") + ",\"enabled\":" + (on ? "true" : "false") +
+         ",\"tooltip\":\"Off: your voice goes through the voice service's relay - the other riders do not see your IP address. On: an encrypted peer-to-peer connection straight to the riders you talk to - a little less delay; as with any direct connection, your IP addresses can then be visible to each other in the connection data (never in the game). Riders with either setting hear each other\"},";
+    // (the text with the numbers in it - the language files have the template "Connections: {0}, through the relay: {1}")
+    j += "{\"type\":\"note\",\"text\":\"" + (peers > 0 ? "Connections: " + std::to_string(peers) + ", through the relay: " + std::to_string(std::min(relayed, peers)) : std::string("Connections: none")) + "\"},";
+    // the link quality (the last 10 s): round trip and the worst link's loss; a poor link shows in the voice list with the connection icon
+    if (peers > 0 && rtt > 0)
+        j += "{\"type\":\"note\",\"text\":\"" + std::string(loss >= 10 || rtt >= 500 ? "Connection quality: poor" : loss >= 3 || rtt >= 250 ? "Connection quality: fair" : "Connection quality: good") +
+             " (" + std::to_string(rtt) + " ms, " + std::to_string(loss) + " % lost)\"},";
     j += "{\"type\":\"heading\",\"label\":\"About\"},";
     j += "{\"type\":\"note\",\"text\":\"The room is your server: TrackTalk asks servers.mxb-mods.com for it "
          "(server name, track, your Steam ID and race number). "
-         "The sound goes directly from rider to rider, encrypted. The voice service introduces the riders of a room to each other "
+         "The sound goes from rider to rider, encrypted - through a relay (Cloudflare or mxb-mods.com, which cannot hear it), unless you allow direct connections. The voice service introduces the riders of a room to each other "
          "and keeps a status per rider in memory while you are connected: your race number, name and Steam ID (so abuse can be reported) and plugin version, settings and connection quality - "
          "never any sound. Experimental.\"},";
     j += "{\"type\":\"button\",\"id\":\"setup_again\",\"label\":\"Run the setup again\",\"tooltip\":\"Opens the first-start setup once more (your settings stay)\"}";
@@ -400,6 +414,7 @@ static void OnUiEvent(int, const char* ev, void*) {
             else if (id == "mode") set(g_cfg.mode, "mode", std::clamp(v, 0, 3));
             else if (id == "mute_all") set(g_cfg.muteAll, "mute_all", v ? 1 : 0);
             else if (id == "talk_unfocused") set(g_cfg.bgTalk, "talk_unfocused", v ? 1 : 0);
+            else if (id == "direct") set(g_cfg.direct, "direct", v ? 1 : 0);
             else if (id == "filter") set(g_cfg.filter, "filter", std::clamp(v, 0, 2));
             else if (id == "echo") set(g_cfg.echo, "echo", v ? 1 : 0);
             else if (id == "agc") set(g_cfg.agc, "agc", v ? 1 : 0);
@@ -582,8 +597,8 @@ static const IID kWV3 = {0xa0d6df20,0x3b92,0x416d,{0xaa,0x0c,0x43,0x7a,0x9c,0x72
 static HWND g_wnd = nullptr; static DWORD g_threadId = 0; static HANDLE g_thread = nullptr;
 static ICoreWebView2Controller* g_ctrl = nullptr; static ICoreWebView2* g_wv = nullptr; static bool g_ready = false;
 static std::atomic<bool> g_quit{false};
-static void SetStatus(const std::string& s, int peers) {
-    bool ch; { std::lock_guard<std::mutex> g(g_stMx); ch = s != g_status || peers != g_peers; g_status = s; g_peers = peers; }
+static void SetStatus(const std::string& s, int peers, int relayed = 0, int rtt = 0, int loss = 0) {
+    bool ch; { std::lock_guard<std::mutex> g(g_stMx); ch = s != g_status || peers != g_peers || relayed != g_relayed || rtt != g_rtt || loss != g_loss; g_status = s; g_peers = peers; g_relayed = relayed; g_rtt = rtt; g_loss = loss; }
     if (ch) { Log("status: %s (%d)", s.c_str(), peers); Publish(); }
 }
 struct MsgRecv : Handler<ICoreWebView2WebMessageReceivedEventHandler> {
@@ -591,7 +606,7 @@ struct MsgRecv : Handler<ICoreWebView2WebMessageReceivedEventHandler> {
     HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2*, ICoreWebView2WebMessageReceivedEventArgs* a) override {
         LPWSTR js = nullptr; if (FAILED(a->get_WebMessageAsJson(&js)) || !js) return S_OK;
         const std::string m = W2U(js); CoTaskMemFree(js);
-        if (JStr(m.c_str(), "type") == "status") SetStatus(JStr(m.c_str(), "text"), JInt(m.c_str(), "peers", 0));
+        if (JStr(m.c_str(), "type") == "status") SetStatus(JStr(m.c_str(), "text"), JInt(m.c_str(), "peers", 0), JInt(m.c_str(), "relay", 0), JInt(m.c_str(), "rtt", 0), JInt(m.c_str(), "loss", 0));
         else if (JStr(m.c_str(), "type") == "devices") {   // {"list":["name",...]} - the microphones (names only)
             std::vector<std::string> d; const char* q = strstr(m.c_str(), "\"list\":[");
             if (q) { q += 8; while (*q && *q != ']' && d.size() < 32) { const char* a = strchr(q, '"'); if (!a) break; std::string v; const char* e = a + 1;
@@ -609,7 +624,7 @@ struct MsgRecv : Handler<ICoreWebView2WebMessageReceivedEventHandler> {
             HudState h; h.conn = JInt(m.c_str(), "conn", 0); h.talking = JInt(m.c_str(), "talking", 0) != 0; h.nearby = JInt(m.c_str(), "near", 0);
             const char* sp = strstr(m.c_str(), "\"speaking\":["); if (sp) { sp += 12; while (*sp && *sp != ']' && h.speaking.size() < 16) { if (isdigit((unsigned char)*sp)) { h.speaking.push_back(atoi(sp)); while (isdigit((unsigned char)*sp)) sp++; } else sp++; } }
             const char* hd = strstr(m.c_str(), "\"heard\":[");   // [[num,speaking],...] closest first
-            if (hd) { hd += 9; int a = 0, b = 0, st = 1; while (h.heard.size() < 12 && (hd = strchr(hd, '[')) && sscanf(hd, "[%d,%d,%d]", &a, &b, &st) >= 2) { h.heard.push_back({a, b != 0, st}); st = 1; hd++; } }
+            if (hd) { hd += 9; int a = 0, b = 0, st = 1, q = 0; while (h.heard.size() < 12 && (hd = strchr(hd, '[')) && sscanf(hd, "[%d,%d,%d,%d]", &a, &b, &st, &q) >= 2) { h.heard.push_back({a, b != 0, st, q}); st = 1; q = 0; hd++; } }
             {   // the voice room (for the page "Riders")
                 std::vector<int> room; const char* rm = strstr(m.c_str(), "\"room\":[");
                 if (rm) { rm += 8; while (*rm && *rm != ']' && room.size() < 64) { if (isdigit((unsigned char)*rm)) { room.push_back(atoi(rm)); while (isdigit((unsigned char)*rm)) rm++; } else rm++; } }
@@ -708,7 +723,7 @@ static void Tick() {
     }
     std::string j = "{\"type\":\"tick\",\"cfg\":{\"enabled\":" + std::to_string(c.enabled) + ",\"volume\":" + std::to_string(c.volume) + ",\"mic\":" + std::to_string(c.mic) +
                     ",\"range\":" + std::to_string(c.range) + ",\"mode\":" + std::to_string(c.mode) + ",\"muteAll\":" + std::to_string(c.muteAll || idle ? 1 : 0) + ",\"muted\":" + std::to_string(c.micMuted || away || idle ? 1 : 0) + ",\"idle\":" + std::to_string(idle ? 1 : 0) + ",\"away\":" + std::to_string(away ? 1 : 0) + ",\"filter\":" + std::to_string(c.filter) + ",\"echo\":" + std::to_string(c.echo) + ",\"agc\":" + std::to_string(c.agc) + ",\"vad\":" + std::to_string(c.vad) +
-                    ",\"server\":\"" + Esc(c.server) + "\",\"micDevice\":\"" + Esc(c.micDevice) + "\",\"vols\":{" + vols + "}},\"me\":{\"ver\":\"" PV_VERSION "\",\"name\":\"" + Esc(OwnName()) + "\"},\"preview\":" + (g_ui && g_uiH > 0 && g_ui->IsShown(g_uiH) ? "true" : "false") + ",\"loop\":" + (g_loop ? "true" : "false") + ",\"ptt\":" + (ptt ? "true" : "false") + ",\"inEvent\":" + (g_inEvent ? "true" : "false") + ",\"room\":" + (info.empty() ? "null" : info) + ",\"pos\":[";
+                    ",\"direct\":" + std::to_string(c.direct) + ",\"server\":\"" + Esc(c.server) + "\",\"micDevice\":\"" + Esc(c.micDevice) + "\",\"vols\":{" + vols + "}},\"me\":{\"ver\":\"" PV_VERSION "\",\"name\":\"" + Esc(OwnName()) + "\"},\"preview\":" + (g_ui && g_uiH > 0 && g_ui->IsShown(g_uiH) ? "true" : "false") + ",\"loop\":" + (g_loop ? "true" : "false") + ",\"ptt\":" + (ptt ? "true" : "false") + ",\"inEvent\":" + (g_inEvent ? "true" : "false") + ",\"room\":" + (info.empty() ? "null" : info) + ",\"pos\":[";
     { std::lock_guard<std::mutex> g(g_posMx); char b[160]; bool f = true;
       for (const Pos& p : g_pos) { snprintf(b, sizeof b, "%s[%d,%.2f,%.2f,%.2f,%.1f]", f ? "" : ",", p.num, p.x, p.y, p.z, p.yaw); j += b; f = false; } }
     j += "]}";

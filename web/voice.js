@@ -1,7 +1,10 @@
 /* MXB TrackTalk (proximity voice) - runs in the plugin's hidden WebView2 (mxb_tracktalk.dlo).
- * In:  {"type":"tick", cfg:{enabled,volume,mic,range,mode,muteAll,vad,server,idle (not riding: muted + nothing heard)}, ptt, inEvent, room:{token,exp}|null,
+ * In:  {"type":"tick", cfg:{enabled,volume,mic,range,mode,muteAll,vad,server,direct,idle (not riding: muted + nothing heard)}, ptt, inEvent, room:{token,exp}|null,
  *       pos:[[num,x,y,z,yaw],...]} ten times a second from the plugin.
- * Out: {"type":"status","text":...,"peers":n}, {"type":"log","text":...}.
+ * Out: {"type":"status","text":...,"peers":n,"relay":m}, {"type":"log","text":...}.
+ * Connections: through the voice service's relay (TURN) only - nobody sees your IP address - unless cfg.direct (the setting "Direct
+ * connections"): then also directly, which shows your IP address to the riders you talk to. Both kinds talk to each other: a rider
+ * with direct connections also has the relay, and a relay-only rider's relay reaches him.
  * Signalling (WebSocket, cfg.server): -> {"type":"join","token"} / {"type":"signal","to":num,"data"} / {"type":"leave"}
  *                                     <- {"type":"welcome","you":num,"peers":[num]} / {"type":"peer-join","num"} /
  *                                        {"type":"peer-leave","num"} / {"type":"signal","from":num,"data"} / {"type":"error","error"}
@@ -14,9 +17,14 @@
   function post(m) { try { bridge && bridge.postMessage(m); } catch (e) {} }
   function log(t) { post({ type: "log", text: String(t).slice(0, 900) }); }
   var lastStatus = "";
-  function status(t) { var n = Object.keys(peers).filter(function (k) { return peers[k].connected; }).length; if (t + n !== lastStatus) { lastStatus = t + n; post({ type: "status", text: t, peers: n }); } }
+  var qNow = { rtt: 0, loss: 0 };
+  function status(t) { var n = Object.keys(peers).filter(function (k) { return peers[k].connected; }).length, r = Math.min(quality.relay, n);
+    var k = t + n + "/" + r + "/" + qNow.rtt + "/" + qNow.loss;
+    if (k !== lastStatus) { lastStatus = k; post({ type: "status", text: t, peers: n, relay: r, rtt: qNow.rtt, loss: Math.round(qNow.loss) }); } }
 
-  var ICE = [{ urls: "stun:stun.cloudflare.com:3478" }];   // (default - the voice service sends its list in "welcome": STUN, and TURN once it has one)
+  var ICE = [{ urls: "stun:stun.cloudflare.com:3478" }];   // (default - the voice service sends its list in "welcome": STUN and TURN)
+  var direct = false;   // cfg.direct: direct connections allowed (else relay only - the policy of every new link)
+  function hasTurn() { return ICE.some(function (x) { return [].concat(x.urls || []).some(function (u) { return /^turns?:/i.test(String(u)); }); }); }
   var micLogged = "";
   var ctx = null, micStream = null, micSrc = null, micGain = null, micAnalyser = null, micDelay = null, micOut = null, micTrack = null, micError = "";
   var ws = null, wsUrl = "", wsToken = "", room = "", me = -1, peers = {}, joined = false, retryAt = 0, lastTick = null;
@@ -195,7 +203,8 @@
   }
   var inRoom = {};   // riders in the same voice room (from the service) - with or without a working WebRTC link
   function onSignal(m) {
-    if (m.type === "welcome") { if (Array.isArray(m.ice) && m.ice.length) { ICE = m.ice; log("ice: " + m.ice.length + " server group(s)" + (m.ice.some(function (x) { return x.username; }) ? " incl. TURN" : "")); }
+    if (m.type === "welcome") { if (Array.isArray(m.ice) && m.ice.length) { ICE = m.ice; log("ice: " + m.ice.length + " server group(s)" + (hasTurn() ? " incl. TURN" : "") + ", " + (direct ? "direct connections allowed" : "relay only")); }
+      if (!direct && !hasTurn()) log("relay only, but the voice service sent no relay (TURN) server - no link can start");
       joined = true; me = m.you; inRoom = {}; post({ type: "me", num: me }); (m.peers || []).forEach(function (n) { inRoom[n] = 1; call(n); }); }
     else if (m.type === "peer-join") { inRoom[m.num] = 1; /* they call us */ }
     else if (m.type === "peer-leave") { delete inRoom[m.num]; closePeer(m.num); }
@@ -207,7 +216,7 @@
   function peer(num, caller) {
     if (peers[num]) return peers[num];
     var a = audio();
-    var p = { num: num, pc: new RTCPeerConnection({ iceServers: ICE }), connected: false, micAdded: false, el: null, src: null,
+    var p = { num: num, pc: new RTCPeerConnection({ iceServers: ICE, iceTransportPolicy: direct ? "all" : "relay" }), connected: false, micAdded: false, el: null, src: null,
               panner: a.createPanner(), gain: a.createGain() };
     p.panner.panningModel = "HRTF"; p.panner.distanceModel = "linear"; p.panner.refDistance = 3; p.panner.maxDistance = 60; p.panner.rolloffFactor = 1;
     p.panner.connect(p.gain); p.gain.connect(a.destination); p.gain.gain.value = 0;
@@ -227,6 +236,7 @@
       p.el.srcObject = s; p.el.play().catch(function () {});
       if (p.src) try { p.src.disconnect(); } catch (x) {}
       p.src = audio().createMediaStreamSource(s); p.src.connect(p.panner);
+      if (!p.raw) { p.raw = audio().createAnalyser(); p.raw.fftSize = 512; } p.src.connect(p.raw);   // (the noise guard: what he sends, at full level)
     };
     peers[num] = p;
     if (caller) { p.tx = p.pc.addTransceiver("audio", { direction: "sendrecv" }); addMic(p); }   // (the called side takes the transceiver of the offer)
@@ -242,8 +252,14 @@
   // the service has from the room token - so abuse can be reported), plugin version, settings, how many links work and how
   // good they are - every 10 s or when it changes
   var statLast = "", statAt = 0, quality = { rtt: 0, loss: 0, relay: 0 }, qualityAt = 0;
+  // usage of the relays (the voice service's admin view adds it up per month - the Cloudflare TURN allowance): bytes through OUR OWN
+  // relay only (the other side reports its own), split Cloudflare / the service's own TURN, and link time relayed / direct. Sent as
+  // the amounts since the last status, then reset. Numbers only.
+  var usage = { cf: 0, own: 0, rs: 0, ds: 0 };
   function sampleQuality() {   // round trip time and packet loss over all working links (WebRTC statistics), every 10 s
+    var el = qualityAt ? (Date.now() - qualityAt) / 1000 : 0;
     if (Date.now() - qualityAt < 10000) return; qualityAt = Date.now();
+    if (el > 60) el = 10;   // (after a pause: no made-up link time)
     var list = Object.keys(peers).map(function (k) { return peers[k]; }).filter(function (p) { return p.connected && p.pc && p.pc.getStats; });
     var rtt = [], lost = 0, got = 0, relay = 0;
     Promise.all(list.map(function (p) {
@@ -252,15 +268,31 @@
         r.forEach(function (s) {
           if (s.type === "candidate-pair" && s.nominated && s.state === "succeeded") pair = s;
           if (s.type === "local-candidate" || s.type === "remote-candidate") cands[s.id] = s;
-          if (s.type === "inbound-rtp" && s.kind === "audio") { lost += Math.max(0, s.packetsLost || 0); got += s.packetsReceived || 0; }
+          if (s.type === "inbound-rtp" && s.kind === "audio") {
+            lost += Math.max(0, s.packetsLost || 0); got += s.packetsReceived || 0;
+            // this rider's link over the last sample: 0 good, 1 fair, 2 poor (the voice list shows poor with the connection icon)
+            var pl = Math.max(0, (s.packetsLost || 0) - (p.qLost || 0)), pg = Math.max(0, (s.packetsReceived || 0) - (p.qGot || 0));
+            p.qLost = s.packetsLost || 0; p.qGot = s.packetsReceived || 0; p.lossPct = pl + pg ? 100 * pl / (pl + pg) : 0;
+          }
         });
+        p.rttMs = pair && pair.currentRoundTripTime != null ? pair.currentRoundTripTime * 1000 : 0;
+        p.q = p.lossPct >= 10 || p.rttMs >= 500 ? 2 : p.lossPct >= 3 || p.rttMs >= 250 ? 1 : 0;
         if (pair && pair.currentRoundTripTime != null) rtt.push(pair.currentRoundTripTime * 1000);
         var lc = pair && cands[pair.localCandidateId], rc = pair && cands[pair.remoteCandidateId];
-        if ((lc && lc.candidateType === "relay") || (rc && rc.candidateType === "relay")) relay++;
+        var relayed = (lc && lc.candidateType === "relay") || (rc && rc.candidateType === "relay");
+        if (relayed) relay++;
+        if (el > 0) { if (relayed) usage.rs += el; else usage.ds += el; }
+        if (pair && lc && lc.candidateType === "relay") {   // our own allocation: what went through it since the last sample
+          var b = (pair.bytesSent || 0) + (pair.bytesReceived || 0), d = b - (p.usedBytes || 0);
+          if (d > 0 && d < 5e7) { if (/cloudflare/i.test(String(lc.url || ""))) usage.cf += d; else usage.own += d; }
+          p.usedBytes = b;
+        } else p.usedBytes = pair ? (pair.bytesSent || 0) + (pair.bytesReceived || 0) : 0;
       }).catch(function () {});
     })).then(function () {
       quality = { rtt: rtt.length ? Math.round(rtt.reduce(function (a, b) { return a + b; }, 0) / rtt.length) : 0,
                   loss: got + lost ? Math.round(1000 * lost / (got + lost)) / 10 : 0, relay: relay };
+      var worst = list.reduce(function (a, p) { return Math.max(a, p.lossPct || 0); }, 0);
+      qNow = { rtt: quality.rtt, loss: Math.round(worst * 10) / 10 };   // (for the plugin's settings page: the worst link's loss now)
     });
   }
   function stat(t, cfg) {
@@ -268,8 +300,12 @@
     sampleQuality();
     var links = Object.keys(peers).filter(function (k) { return peers[k].connected; }).length;
     var m = { type: "stat", ver: (t.me && t.me.ver) || "", name: (t.me && t.me.name) || "", mic: !!myMic, tx: !!(micTrack && micTrack.enabled), mode: cfg.mode | 0, range: cfg.range | 0,
-              links: links, rtt: quality.rtt, loss: quality.loss, relay: quality.relay, filter: cfg.filter | 0 }, j = JSON.stringify(m);
-    if ((j !== statLast && Date.now() - statAt >= 1000) || Date.now() - statAt > 10000) { statLast = j; statAt = Date.now(); send(m); }   // (at most once a second)
+              links: links, rtt: quality.rtt, loss: quality.loss, relay: quality.relay, direct: direct ? 1 : 0, filter: cfg.filter | 0 }, j = JSON.stringify(m);
+    if ((j !== statLast && Date.now() - statAt >= 1000) || Date.now() - statAt > 10000) {   // (at most once a second)
+      statLast = j; statAt = Date.now();
+      if (usage.cf || usage.own || usage.rs || usage.ds) { m.use = { cf: Math.round(usage.cf), own: Math.round(usage.own), rs: Math.round(usage.rs), ds: Math.round(usage.ds) }; usage = { cf: 0, own: 0, rs: 0, ds: 0 }; }
+      send(m);
+    }
   }
   // our microphone state to the peers (signalling relay, {st:{mic}}): their voice list shows "microphone off"
   // + our voice range (TrackTalk's API for other plugins - e.g. MXBMRP3's map draws each rider's talk radius)
@@ -352,6 +388,7 @@
       if (q && mine) {
         var dx = q[1] - mine[1], dy = q[2] - mine[2], dz = q[3] - mine[3]; d = Math.sqrt(dx * dx + dy * dy + dz * dz);
         if (d <= hisRange && !cfg.muteAll) g = cfg.volume / 100 * (cfg.vols && cfg.vols[p.num] != null ? cfg.vols[p.num] : 100) / 100;   // (volume per rider)
+        if (p.noisyUntil > Date.now()) g = 0;   // (the noise guard muted him)
         p.dist = d;
         if (p.panner.positionX) { p.panner.positionX.setTargetAtTime(q[1], now, 0.05); p.panner.positionY.setTargetAtTime(q[2], now, 0.05); p.panner.positionZ.setTargetAtTime(-q[3], now, 0.05); }
         else p.panner.setPosition(q[1], q[2], -q[3]);
@@ -367,6 +404,40 @@
         if (loopOn) want = false;   // ("Hear yourself": the test is only for you)
         if (want !== (p.sendOn !== false)) { p.sendOn = want; p.tx.sender.replaceTrack(want ? micTrack : null).catch(function () {}); }
       }
+    });
+  }
+
+  // ---------------------------------------------------------------- noise guard (owner 2026-12-16): voice has pauses - a microphone
+  // that stays loud without any pause for 20 s sends noise (a fan, a stuck key, someone jamming). Own microphone: nothing goes out until
+  // it was quiet for 2 s. Another rider: he is muted for you for 60 s (also against a changed plugin that ignores its own guard).
+  var GUARD_LOUD = -38, GUARD_QUIET = -48, GUARD_RUN = 20000, GUARD_DIP = 300, guardBuf = null;
+  function rmsDb(an) { if (!guardBuf) guardBuf = new Float32Array(512); an.getFloatTimeDomainData(guardBuf); var s2 = 0; for (var i = 0; i < guardBuf.length; i++) s2 += guardBuf[i] * guardBuf[i]; return 10 * Math.log10(s2 / guardBuf.length + 1e-12); }
+  // one meter's state {since: loud since, dip: quiet since} -> true while it has been loud without a pause for GUARD_RUN
+  function guardStep(g, db, now) {
+    if (db < GUARD_QUIET) { if (!g.dip) g.dip = now; if (now - g.dip >= GUARD_DIP) g.since = 0; }
+    else { g.dip = 0; if (db >= GUARD_LOUD && !g.since) g.since = now; }
+    return !!g.since && now - g.since >= GUARD_RUN;
+  }
+  var ownGuard = { since: 0, dip: 0, on: false, quietAt: 0 };
+  function guardOwn(sending) {   // -> true: hold the microphone back
+    var now = Date.now();
+    if (!micAnalyser) { ownGuard.since = 0; ownGuard.on = false; return false; }
+    var db = rmsDb(micAnalyser);
+    if (ownGuard.on) {   // released after 2 s of quiet
+      if (db < GUARD_QUIET) { if (!ownGuard.quietAt) ownGuard.quietAt = now; if (now - ownGuard.quietAt >= 2000) { ownGuard.on = false; ownGuard.since = 0; log("noise guard: own microphone quiet again - sending"); } }
+      else ownGuard.quietAt = 0;
+      return ownGuard.on;
+    }
+    if (sending && guardStep(ownGuard, db, now)) { ownGuard.on = true; ownGuard.quietAt = 0; log("noise guard: own microphone loud without a pause for 20 s - held back"); }
+    if (!sending) ownGuard.since = 0;
+    return ownGuard.on;
+  }
+  function guardPeers() {
+    var now = Date.now();
+    Object.keys(peers).forEach(function (k) {
+      var p = peers[k]; if (!p.raw || !p.connected) return;
+      p.guard = p.guard || { since: 0, dip: 0 };
+      if (guardStep(p.guard, rmsDb(p.raw), now) && !(p.noisyUntil > now)) { p.noisyUntil = now + 60000; p.guard.since = 0; log("noise guard: #" + p.num + " loud without a pause for 20 s - muted for 60 s"); }
     });
   }
 
@@ -386,8 +457,8 @@
     Object.keys(peers).forEach(function (k) { var p = peers[k]; if (p.connected && p.g > 0) { near++; if (speaking(p)) sp.push(p.num); } });
     // the voice list: every rider within your range, closest first - status 1 in voice, 2 in voice with the microphone off, 0 no TrackTalk
     if (conn === 2) inRange.slice().sort(function (a, b) { return a.d - b.d; }).forEach(function (r) {
-      var p = peers[r.num], st = p && p.connected ? (p.micOff ? 2 : 1) : inRoom[r.num] ? 3 : 0;   // 3: in voice, no link (yet)
-      heard.push([r.num, st === 1 && speaking(p) ? 1 : 0, st]);
+      var p = peers[r.num], st = p && p.connected ? (p.micOff || p.noisyUntil > Date.now() ? 2 : 1) : inRoom[r.num] ? 3 : 0;   // 3: in voice, no link (yet)
+      heard.push([r.num, st === 1 && speaking(p) ? 1 : 0, st, p && p.connected ? p.q || 0 : 0]);   // (4th: link 0 good, 1 fair, 2 poor)
     });
     // every rider in the voice room (the plugin's API): [num, status 1 voice / 2 microphone off / 3 no link yet, speaking (heard), range m (0 = unknown)]
     var riders = Object.keys(inRoom).map(Number).filter(function (n) { return n !== me; }).slice(0, 64).map(function (n) {
@@ -444,6 +515,10 @@
     if (!t.room || !t.room.token) { disconnect(); status("Finding the room of this server ..."); hud(1, false); diagWhy("no room token - disconnected"); return; }
     audio();
     if (cfg.mode !== 3) startMic();
+    if (!!cfg.direct !== direct) {   // the setting changed: every link again with the new policy
+      direct = !!cfg.direct; log("connections: " + (direct ? "direct allowed" : "relay only"));
+      if (ws) { disconnect(); retryAt = 0; }
+    }
     var token = t.room.token, r = "";
     try { r = JSON.parse(atob(token.split(".")[0].replace(/-/g, "+").replace(/_/g, "/"))).room || ""; } catch (e) {}
     if (!ws || wsUrl !== cfg.server || (r && r !== room)) {
@@ -452,12 +527,15 @@
     if (micGain) micGain.gain.value = (cfg.mic || 0) / 100;
     vadLevel = cfg.vad || 0; vadMuted = !!cfg.muted;
     if (vadMode !== (cfg.mode === 1)) { vadMode = cfg.mode === 1; if (micDelay) micDelay.delayTime.value = vadMode ? VAD_PREROLL : 0; }   // (pre-roll only for the voice activation)
-    if (micTrack) micTrack.enabled = !cfg.muted && (cfg.mode === 2 || (cfg.mode === 0 && !!t.ptt) || (cfg.mode === 1 && (vadNode || vadTimer ? vad.open : false)));   // (muted: Ctrl+M - nothing goes out)
+    var wantTx = !cfg.muted && (cfg.mode === 2 || (cfg.mode === 0 && !!t.ptt) || (cfg.mode === 1 && (vadNode || vadTimer ? vad.open : false)));   // (muted: Ctrl+M - nothing goes out)
+    var held = guardOwn(wantTx);
+    if (micTrack) micTrack.enabled = wantTx && !held;
+    guardPeers();
     place(t);
     var talking = micTrack && micTrack.enabled;
     myMic = !!cfg.enabled && cfg.mode !== 3 && !cfg.muted && !!micStream; myRange = +cfg.range || 0; sendState();   // (muted: the others see "microphone off")
     stat(t, cfg);
-    status(micError && micError !== "pending" ? micError : !joined ? "Connecting to the voice service ..." : cfg.idle ? "Paused - TrackTalk works while riding" : cfg.away && cfg.mode !== 3 ? "Microphone paused - the game is not in front" : cfg.muted && cfg.mode !== 3 ? "Microphone muted" : talking ? "Talking" : "Connected");
+    status(micError && micError !== "pending" ? micError : held ? "Microphone held back - constant noise (check your microphone)" : !joined ? "Connecting to the voice service ..." : cfg.idle ? "Paused - TrackTalk works while riding" : cfg.away && cfg.mode !== 3 ? "Microphone paused - the game is not in front" : cfg.muted && cfg.mode !== 3 ? "Microphone muted" : talking ? "Talking" : "Connected");
     hud(joined ? 2 : 1, talking);
     diag(t, cfg);
     if (joined && me > 0 && Date.now() - meAt > 5000) { meAt = Date.now(); post({ type: "me", num: me }); }   // (the plugin: own race number - again after a new event)
@@ -488,6 +566,6 @@
     }
   }
   if (bridge && bridge.addEventListener) bridge.addEventListener("message", function (e) { var m = e.data; if (m && m.type === "tick") onTick(m); });
-  window.PV = { onTick: onTick, peers: peers, track: track, posOf: function (n) { return posOf(n, {}); }, loopGain: function () { return micLoop ? micLoop.gain.value : -1; }, loopNode: function () { return micLoop; } };   // (tests)
+  window.PV = { onTick: onTick, peers: peers, track: track, guardStep: guardStep, posOf: function (n) { return posOf(n, {}); }, loopGain: function () { return micLoop ? micLoop.gain.value : -1; }, loopNode: function () { return micLoop; } };   // (tests)
   status("Starting ...");
 })();

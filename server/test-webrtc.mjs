@@ -1,6 +1,8 @@
 // End-to-end test of voice.js without the game: signal.js (throw-away secret) + two headless Edge pages with a fake
 // microphone (a tone). Rider #280 at (0,0,0), rider #19 at 20 m east (in range) -> both connect, hear each other;
-// then #19 goes to 200 m (out of range 60 m) -> his gain goes to 0.  node test-webrtc.mjs
+// then #19 goes to 200 m (out of range 60 m) -> his gain goes to 0. These riders allow direct connections (no relay on loopback);
+// at the end both switch to relay only: without a relay (TURN) server no link may start and no own address may be offered.
+// node test-webrtc.mjs
 import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import http from "node:http";
@@ -41,9 +43,10 @@ async function page() {
 }
 const A = await page(), B = await page();
 await sleep(1500);
-const cfg = `{enabled:1,volume:100,mic:100,range:60,mode:2,muteAll:0,vad:50,server:"ws://127.0.0.1:${SIG}/ws"}`;
+let direct = 1;   // (the setting "Direct connections" - relay only at the end)
+const cfg = () => `{enabled:1,volume:100,mic:100,range:60,mode:2,muteAll:0,vad:50,direct:${direct},server:"ws://127.0.0.1:${SIG}/ws"}`;
 let bExtra = "";   // (settings of #19 only: muted, his range)
-const tick = (num, pos, extra = "") => `PV.onTick({type:"tick",cfg:Object.assign(${cfg},{${extra}}),ptt:false,inEvent:true,room:{token:"${token(num)}",exp:0},pos:${JSON.stringify(pos)}});1`;
+const tick = (num, pos, extra = "") => `PV.onTick({type:"tick",cfg:Object.assign(${cfg()},{${extra}}),ptt:false,inEvent:true,room:{token:"${token(num)}",exp:0},pos:${JSON.stringify(pos)}});1`;
 let bx = 20;
 const loop = setInterval(() => { A.ev(tick(280, [[280, 0, 0, 0, 0], [19, bx, 0, 0, 0]])); B.ev(tick(19, [[280, 0, 0, 0, 0], [19, bx, 0, 0, 0]], bExtra)); }, 100);
 let st = null;
@@ -93,6 +96,18 @@ await sleep(1500);
 const lvOwnMuted = await B.ev(ownLevel);
 ok(lvOwnMuted < lvOwn / 10, "hear yourself while muted: silence, like in the game (level " + Number(lvOwnMuted).toFixed(5) + ")");
 clearInterval(loop3);
+// relay only (the default since TrackTalk 1.0.28): the links are built again with the relay policy - there is no relay here, so
+// nothing may connect and no candidate (an own address) may be in any offer or answer
+direct = 0;
+const loop4 = setInterval(() => { A.ev(tick(280, [[280, 0, 0, 0, 0], [19, 20, 0, 0, 0]])); B.ev(tick(19, [[280, 0, 0, 0, 0], [19, 20, 0, 0, 0]], "range:60")); }, 100);
+await sleep(6000);
+clearInterval(loop4);
+const relay = { a: await A.ev(`JSON.stringify({c:Object.values(PV.peers).map(p=>p.pc.connectionState),cand:Object.values(PV.peers).some(p=>/a=candidate/.test((p.pc.localDescription||{}).sdp||"")),log:__out.filter(m=>m.type==="log").map(m=>m.text).filter(t=>/relay|connections:/.test(t))})`),
+                b: await B.ev(`JSON.stringify({c:Object.values(PV.peers).map(p=>p.pc.connectionState),cand:Object.values(PV.peers).some(p=>/a=candidate/.test((p.pc.localDescription||{}).sdp||"")),log:__out.filter(m=>m.type==="log").map(m=>m.text).filter(t=>/relay|connections:/.test(t))})`) };
+ok(!relay.a.includes('"connected"') && !relay.b.includes('"connected"') && relay.a.includes("connections: relay only") && relay.b.includes("connections: relay only"),
+   "relay only without a relay server: no link (" + JSON.stringify(relay) + ")");
+ok(relay.a.includes('"cand":false') && relay.b.includes('"cand":false'), "relay only: no own address offered");
+ok(relay.a.includes("sent no relay (TURN) server"), "relay only: the missing relay is logged");
 const logs = await A.ev(`JSON.stringify(__out.filter(m=>m.type==="log").map(m=>m.text))`);
 console.log("page log A:", logs);
 console.log("page log B:", await B.ev(`JSON.stringify(__out.filter(m=>m.type==="log").map(m=>m.text).filter(t=>!/^state:/.test(t)))`));

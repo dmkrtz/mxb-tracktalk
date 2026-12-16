@@ -10,7 +10,9 @@
 //     = speaking. Setting: on / off, corner, size.
 #pragma once
 
-struct Heard { int num; bool speaking; int status; };   // status 1 in voice, 2 in voice with the microphone off, 0 no TrackTalk
+struct Heard { int num; bool speaking; int status; int q = 0; };   // status 1 in voice, 2 in voice with the microphone off, 0 no TrackTalk; q: link 0 good, 1 fair, 2 poor
+// the status a row shows: a poor link (q 2) shows like "no link" - the connection icon, amber - so a bad connection is seen
+static int ShownStatus(const Heard& r) { return r.status == 1 && r.q >= 2 ? 3 : r.status; }
 struct HudState { int conn = 0; bool talking = false; int nearby = 0; std::vector<int> speaking; std::vector<Heard> heard; };
 static std::mutex g_hudMx; static HudState g_hud;
 
@@ -163,7 +165,7 @@ static void CardTick(const Cfg& c) {
             for (auto& r : h.heard) {
                 auto it = g_names.find(r.num);
                 l += ",{\"num\":" + std::to_string(r.num) + ",\"name\":" + JE(it != g_names.end() && !it->second.empty() ? it->second : "#" + std::to_string(r.num)) +
-                     ",\"speaking\":" + (r.speaking ? "true" : "false") + ",\"status\":" + std::to_string(r.status) + "}";
+                     ",\"speaking\":" + (r.speaking ? "true" : "false") + ",\"status\":" + std::to_string(ShownStatus(r)) + (r.q >= 2 ? ",\"poor\":true" : "") + "}";
             }
         }
         l += "]}";
@@ -243,7 +245,7 @@ static void BuildList() {
     const char* off = c.micMuted && c.mode != 3 ? " \xc2\xb7 Muted" : c.mode == 3 ? " \xc2\xb7 Mic off" : "";
     rows.push_back({"You" + (own > 0 ? std::string(" \xc2\xb7 #") + std::to_string(own) : std::string()) + off, h.talking, true, 1, *off != 0});
     { std::lock_guard<std::mutex> g(g_meMx);
-      for (auto& r : h.heard) { auto it = g_names.find(r.num); rows.push_back({it != g_names.end() && !it->second.empty() ? it->second : "#" + std::to_string(r.num), r.speaking, false, r.status}); } }
+      for (auto& r : h.heard) { auto it = g_names.find(r.num); rows.push_back({it != g_names.end() && !it->second.empty() ? it->second : "#" + std::to_string(r.num), r.speaking, false, ShownStatus(r)}); } }
     const float s = c.listSize / 100.f, rowH = 44 * s, av = 36 * s, fs = 20 * s, m = 40, pillH = 30 * s, icoS = 20 * s;
     const bool right = c.listCorner == 1 || c.listCorner == 3, bottom = c.listCorner >= 2;
     const unsigned long PILL = RGBA(18, 19, 21, 175), TXT = RGBA(235, 235, 235), DIMT = RGBA(150, 150, 150), GREEN = RGBA(124, 214, 60), RED = RGBA(230, 70, 60);

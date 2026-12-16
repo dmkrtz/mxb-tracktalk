@@ -17,7 +17,9 @@ not ticked for a new installation). Updates come through MXB-UI's update window 
 - **Microphone modes** – push to talk (key or controller button), voice activation, always on, listen only.
 - **Voice activation that keeps up with speech** – speech band only, adapts to room noise, ignores clicks, holds through
   pauses between words, no cut-off first syllable.
-- **Peer to peer** – voice goes directly between the riders, encrypted; no voice server.
+- **Private by default** – voice goes from rider to rider, end-to-end encrypted, through a relay (Cloudflare Realtime TURN, mxb-mods.com as the
+  fallback): the other riders do not see your IP address. Direct peer-to-peer connections (a little less delay; the IP addresses can then
+  be visible to each other in the connection data, never in the game) are a setting.
 - **On screen** – a voice list (who you hear, who speaks) and a status card; drawn by the plugin itself, or by MXB-UI.
 - **Hot-swappable** – updates of the voice core are taken over while the game runs (in the menus).
 - **API** – other plugins can read who is connected, talking, muted, and every rider's range (`TrackTalk_State`).
@@ -35,8 +37,9 @@ Design decisions and why:
 
 - **Positions are never sent.** The game already gives every plugin all riders' positions; each client computes the
   distances itself. Nothing to sync, nothing to cheat with.
-- **Peer to peer instead of a voice server.** Lowest latency, no server bandwidth, end-to-end encryption (DTLS-SRTP).
-  The trade-off: without a relay (TURN) a few strict network combinations cannot connect.
+- **Peer to peer through a relay instead of a voice server.** End-to-end encryption (DTLS-SRTP) between the riders; the relay (TURN)
+  only forwards the encrypted packets, so the riders do not see each other's IP addresses. Riders who allow direct connections get a
+  little less delay and still reach relay-only riders (through their relay).
 - **Range = speaking radius.** Each rider decides how far his voice goes; riders share their ranges, and a voice is only
   sent to riders within the speaker's range (less upload on full servers).
 - **A WebView2 sound engine.** WebRTC, Opus, echo cancellation, noise suppression and HRTF audio come from the browser
@@ -85,6 +88,9 @@ changes). Log: `%LOCALAPPDATA%\MXBTrackTalk\tracktalk.log`.
 ## Tests
 
 - `node server/test-signal.js` – signalling: rooms, relay, wrong / expired tokens, refresh, leave.
+- `node server/test-cf-turn.js` – Cloudflare TURN credentials (a stand-in for its API), our own TURN as the fallback, relay usage totals.
+- `node server/test-guard.js` – the noise guard's decision (speech with pauses never trips it, 20 s of steady noise does).
+- `node server/test-webrtc-live.mjs` – against the real service with two short-lived test tokens (VOICE_TEST_TOKENS): relay ↔ relay, direct ↔ relay.
 - `node server/test-webrtc.mjs` – two headless browser pages with a fake microphone: connection, a rider at 20 m heard,
   at 200 m silent.
 
