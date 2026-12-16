@@ -26,7 +26,7 @@ Everyone with TrackTalk on the same game server is in the same voice room. The r
 on; TrackTalk gets a signed room token from `servers.mxb-mods.com` itself - with or without MXB-UI. A small
 signalling service (`voice.mxb-mods.com`) introduces the riders of a room to each other and keeps a status per rider in memory
 while they are connected: race number, name and Steam ID (shown to its operator, so abuse can be reported), plugin
-version, microphone mode and settings, how many links work, their round trip and loss. Nothing is stored on disk; it never
+version, microphone mode and settings, how many links work, their round trip and loss. Rider status is kept in memory only (only anonymous relay usage sums - bytes and link seconds per month and day, no rider, room or address - are written to a file on the service); it never
 hears any voice.
 
 To know which server you are on (servers can share a name; LAN servers are in no list), TrackTalk watches where the
@@ -59,8 +59,8 @@ strict network combinations could not connect without a relay either - they are 
 
 | Where | What | Why |
 |---|---|---|
-| `servers.mxb-mods.com` (the room token) | a random **install id** (made by TrackTalk, kept in its settings.ini), plugin version, your **Steam ID (the game GUID)**, rider name, race number, server name / address, track | the room is the server you are on; the token proves who is in it |
-| `voice.mxb-mods.com` (signalling) | the token, WebRTC offers and answers, and a status line on every change (at most once a second): version, rider name, microphone on / off and mode, **whether you are transmitting right now**, range, noise filter, number of links, round trip, loss, relay count, whether direct connections are allowed, and the amounts that went through your relay since the last status (bytes, link seconds) | so the riders find each other; the status is shown to the service's operator with the Steam ID so abuse can be reported; kept in memory only. The relay amounts are only added to monthly and daily totals (no rider, room or address) - the operator watches the relay allowance |
+| `servers.mxb-mods.com` (the room token) | a random **install id** (made by TrackTalk, kept in its settings.ini), plugin version, your **Steam ID (the game GUID)**, rider name, race number, server name / address, track | the room is the server you are on; the token proves who is in it; a leave request with the install id when you leave the server or switch TrackTalk off |
+| `voice.mxb-mods.com` (signalling) | the token, WebRTC offers and answers, and a status line on every change (at most once a second, else at least every 10 s): version, rider name, microphone on / off and mode, **whether you are transmitting right now**, range, noise filter, number of links, round trip, loss, relay count, whether direct connections are allowed, and the amounts that went through your relay since the last status (bytes, link seconds) | so the riders find each other; the status is shown to the service's operator with the Steam ID so abuse can be reported; kept in memory only. The relay amounts are only added to monthly and daily totals (no rider, room or address) - the operator watches the relay allowance |
 | the relay (Cloudflare Realtime TURN, or mxb-mods.com's own TURN as the fallback) | your IP address and your voice, encrypted end to end - the relay cannot hear it | so the voice reaches the riders without them seeing your IP address |
 | the other riders | your voice (only while you talk and a rider is in range); your public IP address in the connection data **only with "Direct connections" on** (never in the game) | the voice itself |
 | nowhere | positions, chat, your PC, files | - |
@@ -114,7 +114,7 @@ listens to the level only; nothing is recorded or sent for it.
 ### Connection quality
 
 Every 10 seconds TrackTalk measures the round trip and the loss of each link. The General page shows how many of your links go through the relay and the
-worst one's quality - **good** (under 3 % lost and under 250 ms), **fair** (3 % or 250 ms and more) or **poor** (10 % lost or 500 ms and more). A rider whose link is
+average round trip and the worst link's loss - **good** (under 3 % lost and under 250 ms), **fair** (3 % or 250 ms and more) or **poor** (10 % lost or 500 ms and more). A rider whose link is
 poor shows the connection icon (amber) in the voice list, so you know the voice breaks up because of the connection and not because he is silent.
 
 ### On screen
@@ -148,7 +148,7 @@ points). Since 1.0.26 the update description comes from this repository's releas
 Stable / Preview), signed with TrackTalk's **own** key: MXB-UI checks the signature against the public key compiled into
 TrackTalk (`MXBUI_UPDATE_INFO` in `src/tracktalk.cpp`) and the ZIP's SHA-256 before it installs anything. 1.0.25 and older
 still look at MXB-UI's release `updates` (signed with MXB-UI's key) - it offers them the same version, so they move over.
-Since MXB-UI 1.1.3 the channel can be chosen for TrackTalk alone: Settings > Interface > Updates > **Plugin Updates** (Default, Stable or Preview).
+Since MXB-UI 1.1.3 the channel can be chosen for TrackTalk alone: Settings > Interface > Updates > **Plugin Updates** (Standard, Stable or Preview).
 Updates come only through MXB-UI: without MXB-UI TrackTalk never downloads or installs anything by itself - get a new
 version from GitHub or mxb-mods.com.
 
