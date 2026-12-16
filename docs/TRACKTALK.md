@@ -5,9 +5,9 @@ the louder, and from the direction they are in. It is a game plugin of its own (
 without MXB-UI, and with MXB-UI its settings appear under **Settings > Plugins** and in the floating plugin window.
 TrackTalk has its own download (a ZIP and `MXB-TrackTalk-Setup.exe`); MXB-UI's setup offers it as an option.
 
-**Versions:** this page describes TrackTalk **1.0.28 (Preview)**. The Stable version is 1.0.27 (the one MXB-UI 1.1.2's setup installs): it has no
-relay-only mode, no noise guard and no connection quality - it connects the riders directly (peer to peer; a relay is only a fallback when a direct link fails and the voice service offers one), so the riders you talk to can see your IP address. Everything marked
-"since 1.0.28" below is Preview only. Choose the channel under MXB-UI's Settings > Interface > Updates > **Plugin Updates** (MXB-UI 1.1.3).
+**Versions:** this page describes TrackTalk **1.0.28**, the Stable version (the one MXB-UI 1.1.3's setup installs). TrackTalk 1.0.27 and older have no
+relay-only mode, no noise guard and no connection quality - they connect the riders directly (peer to peer; a relay is only a fallback when a direct link fails and the voice service offers one), so the riders you talk to can see your IP address. Everything marked
+"since 1.0.28" below does not exist there. Updates come through MXB-UI's update window; the channel (Stable or Preview) can be chosen for TrackTalk alone under MXB-UI's Settings > Interface > Updates > **Plugin Updates**.
 
 This page explains how it works and how other plugins can read its state (for example to draw each rider's hearing
 radius on a track map).
@@ -148,7 +148,7 @@ points). Since 1.0.26 the update description comes from this repository's releas
 Stable / Preview), signed with TrackTalk's **own** key: MXB-UI checks the signature against the public key compiled into
 TrackTalk (`MXBUI_UPDATE_INFO` in `src/tracktalk.cpp`) and the ZIP's SHA-256 before it installs anything. 1.0.25 and older
 still look at MXB-UI's release `updates` (signed with MXB-UI's key) - it offers them the same version, so they move over.
-Since MXB-UI 1.1.3 (Preview) the channel can be chosen for TrackTalk alone: Settings > Interface > Updates > **Plugin Updates** (Default, Stable or Preview).
+Since MXB-UI 1.1.3 the channel can be chosen for TrackTalk alone: Settings > Interface > Updates > **Plugin Updates** (Default, Stable or Preview).
 Updates come only through MXB-UI: without MXB-UI TrackTalk never downloads or installs anything by itself - get a new
 version from GitHub or mxb-mods.com.
 
