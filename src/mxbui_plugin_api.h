@@ -84,6 +84,9 @@
  *   {"type":"bind","id":"toggle_key","key":"F5","vk":116}   key: the key the player pressed (Esc cancels = no event)
  *   {"type":"bind","id":"toggle_key","key":"Pad A","vk":0,"pad":"a","padbit":4096}   ... or a controller button (XInput bit) -
  *                                    plugins that only take keys ignore events with "padbit"
+ *   {"type":"ui","hidden":true,"by":"key"}      (API 3) the interface was hidden / shown - by the player's key ("by":"key") or by a plugin
+ *                                    (its id): sent to EVERY registered plugin. A plugin without settings needs no Register for it:
+ *                                    AddUiListener(), or just GetUiHidden() once per frame. Ignore event types you do not know.
  *   {"type":"profile","index":1}                 profile chooser
  *   {"type":"action","id":"reset_page","page":"general"}   footer button
  *   {"type":"preview","on":true,"page":"radar"}   the floating window (riding, see below) shows this page: show the HUD it
@@ -107,10 +110,13 @@
 #include <string.h>
 #endif
 
-#define MXBUI_API_VERSION 2   /* 2: ShowWindow */
+#define MXBUI_API_VERSION 3   /* 2: ShowWindow, 3: the interface switch (GetUiHidden / SetUiHidden / ToggleUiHidden) */
+#define MXBUI_API_MIN_VERSION 2   /* MXBUI_Load() accepts an MXB-UI whose table is at least this version - check api->version >= 3 before using the version 3 functions */
 
 /* Event callback: h = your handle, event = JSON (below "Events"), user = your pointer from SetCallback. */
 typedef void (*MXBUI_EventFn)(int h, const char* event, void* user);
+/* API 3: the interface switch changed (see AddUiListener): hidden = the new state, by = "key" / the id of the plugin that asked / "". */
+typedef void (*MXBUI_UiFn)(int hidden, const char* by, void* user);
 
 typedef struct MXBUI_Api {
     int version;                                            /* MXBUI_API_VERSION of MXB-UI */
@@ -135,6 +141,23 @@ typedef struct MXBUI_Api {
        question); a second request before it opened replaces the first. The player closes it like the F8 window. Returns 1 if
        taken. Use it rarely (first start, a setting that must be chosen) - not to advertise. */
     int (*ShowWindow)(int handle, const char* page);
+    /* ---- version 3 (check api->version >= 3 first) ---- */
+    /* The interface switch: Ctrl+Shift+I (the player's choice, Settings > Interface) hides the whole interface - MXB-UI's and the game's own
+       (menus, pause menu, HUD, replay bar, chat, windows); what other plugins draw into the HUD stays - e.g. for clean pictures and drone
+       flights. On the track and in the replay the keys still reach the game. The state is not saved: a game start always begins with the interface shown. */
+    /* 1 = the interface is hidden now. Cheap, any thread - ask as often as you like (every frame is fine). */
+    int (*GetUiHidden)(void);
+    /* Hides (1) or shows (0) the interface. handle = yours from Register() (it is named in the event "by"), or 0. Returns the state
+       afterwards. A change reaches every registered plugin as the event {"type":"ui","hidden":true,"by":"<plugin id>"} ("by": "key"
+       = the player's key; "" = a caller without a handle). Nothing happens - and no event is sent - when the state is already so. */
+    int (*SetUiHidden)(int handle, int hidden);
+    /* Toggles it like the player's key; returns the new state. */
+    int (*ToggleUiHidden)(int handle);
+    /* Calls fn(hidden, by, user) on the game thread (once per frame at most, in the order of the changes) whenever the interface is hidden or
+       shown - without Register(): a plugin that has no settings (a drone, a camera) needs no entry in the Plugins page for it. Up to 16
+       listeners; the same fn + user twice counts once; returns 1 if taken. The module that added one stays loaded until the game exits. */
+    int (*AddUiListener)(MXBUI_UiFn fn, void* user);
+    void (*RemoveUiListener)(MXBUI_UiFn fn, void* user);
 } MXBUI_Api;
 
 typedef const MXBUI_Api* (*MXBUI_GetApiFn)(int version);
@@ -170,6 +193,11 @@ typedef struct MXBUI_PluginInfo {
                        "\"files\":[\"myplugin.dlo\",\"myplugin_data\"]}");
    id [a-z0-9_-]{1,32}; version x.y.z (the running version); stable / preview: https; preview optional (then Stable for
    both channels); key: required for every plugin but MXB-UI's own (empty = signed with MXB-UI's key).
+   The first key MXB-UI sees for an id is pinned (the player's settings.ini, [htmlui] update_key_<id>): a later .dlo naming
+   another key is refused ("signing key changed - update blocked") - keep your key. "hotFiles" (optional, up to 16): names from
+   "files" (or "folder/name" inside one of them) that your plugin takes over itself while the game runs: replacing such a loaded
+   .dlo asks for no restart (other files and loaded .dlo: as before) - add  \"hotFiles\":[\"myplugin.dlo\"]  and do the reload
+   in MXBUI_UpdateApplied. Key pair and update.json + .sig: tools\Sign-PluginUpdate.ps1.
    The update description (update.json) - flat JSON, signed: update.json.sig next to it = base64 of the 64-byte ECDSA P-256 /
    SHA-256 signature (r then s) over the exact bytes of update.json:
      {"version":"1.2.1","file":"myplugin-1.2.1.zip","sha256":"<hex of the ZIP>","size":123456,"notes":"What changed",
@@ -204,7 +232,7 @@ static inline const MXBUI_Api* MXBUI_Load(void) {
     get = (MXBUI_GetApiFn)(void*)GetProcAddress(m, "MXBUI_GetApi");
     if (!get) return NULL;
     api = get(MXBUI_API_VERSION);
-    return (api && api->version >= MXBUI_API_VERSION) ? api : NULL;
+    return (api && api->version >= MXBUI_API_MIN_VERSION) ? api : NULL;   /* an MXB-UI older than your header: use only what api->version allows */
 }
 
 /* Folders - the layout MXBMRP3 uses, so all plugins look alike:
@@ -237,6 +265,25 @@ static inline char* MXBUI_UserDir(const char* savePath, const char* name, char* 
     CreateDirectoryA(out, NULL);
     out[c + b] = '\\'; out[c + b + 1] = 0;
     return out;
+}
+/* Plugin HUDs (hide the other plugins' HUD while yours takes over the screen - e.g. a drone / free camera). No MXB-UI needed, no API
+   version: a named Windows event "Local\MXB_HideHuds" is the switch. While it exists, plugin HUDs are hidden: MXB-UI hides the cards
+   it draws for plugins (MXB TrackTalk's card and voice list) and plugins that follow the convention (MXB TrackTalk) draw nothing of
+   their own. Whoever wants the HUDs hidden creates the event and HOLDS the handle; closing it shows them again. Windows counts the holders,
+   so several plugins asking at once do not disturb each other, and a crash or unloading gives the HUDs back by itself.
+     static HANDLE hideHuds;
+     void StartFlight(void) { if (!hideHuds) hideHuds = MXBUI_HideHuds(); }
+     void EndFlight(void)   { MXBUI_ShowHuds(&hideHuds); }          // also in Shutdown()
+   MXBUI_HideHuds: the handle to keep (NULL = failed); MXBUI_ShowHuds: closes it, sets *h = NULL; MXBUI_HudsHidden: 1 if anybody holds it
+   (cheap enough once per frame; a plugin that draws its own HUD checks it and draws nothing). Not the same as the interface switch
+   (GetUiHidden): that hides MXB-UI's and the game's interface, this only the HUDs of other plugins. */
+static inline HANDLE MXBUI_HideHuds(void) { return CreateEventA(NULL, TRUE, FALSE, "Local\\MXB_HideHuds"); }
+static inline void MXBUI_ShowHuds(HANDLE* h) { if (h && *h) { CloseHandle(*h); *h = NULL; } }
+static inline int MXBUI_HudsHidden(void) {
+    HANDLE e = OpenEventA(SYNCHRONIZE, FALSE, "Local\\MXB_HideHuds");
+    if (!e) return 0;
+    CloseHandle(e);
+    return 1;
 }
 #endif
 

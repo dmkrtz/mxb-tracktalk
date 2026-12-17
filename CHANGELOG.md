@@ -2,6 +2,9 @@
 
 All notable changes, newest first. MXB-UI's update window shows the points of the version it offers.
 
+## Next version (not released yet)
+- **Hidden by other plugins**: while another plugin (e.g. a drone view) asks for the plugin HUDs to be hidden (`MXBUI_HideHuds()` in `mxbui_plugin_api.h`), the TrackTalk card and the voice list are not shown - with or without MXB-UI. They return by themselves.
+
 ## 1.0.29 - 2026-12-16
 - **Troubleshooting**: when the connection to the voice service closes or the service reports an error, TrackTalk writes the reason into its log (code, reason, clean or not), so a problem report shows what happened. Nothing changes in how it connects.
 

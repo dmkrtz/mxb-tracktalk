@@ -109,7 +109,11 @@ static void CardTick(const Cfg& c) {
     if (g_cfgVer != cfgVerWas) { cfgVerWas = g_cfgVer; if (!win && now - winAt > 1500) showUntil = now + 4000; }
     (void)connWas;   // (the card is for settings - not when someone talks or the connection changes; "Auto" = after a change of the settings / range)
     // (the voice list shows who talks)
-    const bool vis = g_inEvent && (g_pinned || (c.overlay == 1) || (c.overlay == 0 && now < showUntil && c.enabled));
+    // another plugin (a drone view) asked for the plugin HUDs to be hidden (MXBUI_HideHuds): no card, no voice list - also without MXB-UI
+    static bool hudsHiddenWas = false;
+    const bool hudsHidden = MXBUI_HudsHidden() != 0;
+    if (hudsHidden != hudsHiddenWas) { hudsHiddenWas = hudsHidden; Log("%s", hudsHidden ? "HUDs hidden by a plugin" : "HUDs shown again"); }
+    const bool vis = !hudsHidden && g_inEvent && (g_pinned || (c.overlay == 1) || (c.overlay == 0 && now < showUntil && c.enabled));
     Card k; k.visible = vis; k.range = c.range;
     if (!c.enabled) { k.badge = "OFF"; k.tone = 0; }
     else if (c.micMuted && c.mode != 3) { k.badge = "MIC OFF"; k.tone = 1; }
@@ -152,7 +156,7 @@ static void CardTick(const Cfg& c) {
     if (!fn) uiAt = false;
     if (uiAt != g_uiDraws) { g_uiDraws = uiAt; Log("card drawn by %s", uiAt ? "MXB-UI (theme) / hidden under a MXB-UI view" : "TrackTalk"); }
     {   // the voice list for MXB-UI (fixed style like the own drawing, in HTML: Steam avatars of MXB-UI riders, sharp text)
-        const bool lv = c.list && c.enabled && g_inEvent && h.conn == 2;
+        const bool lv = !hudsHidden && c.list && c.enabled && g_inEvent && h.conn == 2;
         std::string l = std::string("{\"visible\":") + (lv ? "true" : "false") + ",\"kind\":\"voicelist\",\"corner\":" + std::to_string(c.listCorner) +
                         ",\"size\":" + std::to_string(c.listSize) + ",\"rows\":[";
         if (lv) {
@@ -238,7 +242,7 @@ static void Aspect() {   // the game window's shape (every 2 s)
 static void BuildList() {
     Cfg c; { std::lock_guard<std::mutex> g(g_cfgMx); c = g_cfg; }
     HudState h; { std::lock_guard<std::mutex> g(g_hudMx); h = g_hud; }
-    if (!c.list || !c.enabled || !g_inEvent || h.conn != 2 || g_uiList) return;
+    if (!c.list || !c.enabled || !g_inEvent || h.conn != 2 || g_uiList || MXBUI_HudsHidden()) return;   // (a plugin hides the HUDs: drone view)
     struct Row { std::string text; bool ring, self; int status; bool muted = false; };
     std::vector<Row> rows;
     const int own = g_ownNum;

@@ -123,6 +123,7 @@ poor shows the connection icon (amber) in the voice list, so you know the voice 
 - **TrackTalk card** (bottom right): state, range, push-to-talk key – shown when you change something or pin it with the
   card key (default **I**; while pinned **+** / **-** change the range). With MXB-UI it is drawn in your theme.
 - **Server browser** (with MXB-UI): a voice badge shows how many riders on a server use TrackTalk.
+- **Hidden by other plugins**: a plugin that takes over the picture (e.g. a drone view) can hide the card and the voice list while it is active (the named event `Local\MXB_HideHuds`, helpers `MXBUI_HideHuds()` / `MXBUI_ShowHuds()` / `MXBUI_HudsHidden()` in `mxbui_plugin_api.h`). TrackTalk keeps running - you still hear and talk - and the HUD returns when the other plugin lets go. Works with and without MXB-UI.
 
 ## Files and updates
 
