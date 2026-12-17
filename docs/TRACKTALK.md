@@ -5,7 +5,7 @@ the louder, and from the direction they are in. It is a game plugin of its own (
 without MXB-UI, and with MXB-UI its settings appear under **Settings > Plugins** and in the floating plugin window.
 TrackTalk has its own download (a ZIP and `MXB-TrackTalk-Setup.exe`); MXB-UI's setup offers it as an option.
 
-**Versions:** this page describes TrackTalk **1.0.29** (1.0.28 behaves the same; 1.0.29 only adds log lines). TrackTalk 1.0.27 and older have no
+**Versions:** this page describes TrackTalk **1.0.29**, the Stable version (the one MXB-UI 1.2.0's setup installs; 1.0.28 behaves the same, 1.0.29 only adds log lines). TrackTalk 1.0.27 and older have no
 relay-only mode, no noise guard and no connection quality - they connect the riders directly (peer to peer; a relay is only a fallback when a direct link fails and the voice service offers one), so the riders you talk to can see your IP address. Everything marked
 "since 1.0.28" below does not exist there. Updates come through MXB-UI's update window; the channel (Stable or Preview) can be chosen for TrackTalk alone under MXB-UI's Settings > Interface > Updates > **Plugin Updates**.
 
