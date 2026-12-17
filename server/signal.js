@@ -19,6 +19,10 @@
 //   server -> {"type":"error","error":"token"|"expired"|"full"|"rate"|"proto"}
 // Relays (TURN): Cloudflare Realtime TURN (VOICE_CF_TURN_KEY_ID + VOICE_CF_TURN_TOKEN) and / or our own (VOICE_TURN_URLS + VOICE_TURN_SECRET),
 //   see iceFor below.
+// Abuse protection: connections limited in total (VOICE_MAX_CONNS) and per IP (VOICE_MAX_PER_IP), rooms (VOICE_MAX_ROOMS), a connection
+//   without a room token is dropped after 15 s, a reader that does not read is dropped. Central off switch: create voice-disabled.txt next
+//   to this file (or VOICE_DISABLED_FILE) - joins are refused and everybody is disconnected with error "disabled" + the first line as "message";
+//   delete the file to switch voice on again (checked every 5 s, no restart). TURN credentials are valid 4 h.
 // Usage: node signal.js [--port 8791] [--host 127.0.0.1]     GET /healthz -> {"ok":true,"rooms":n,"peers":m}
 //   GET /counts -> {"updated":unix,"servers":{"ip:port":n}} (connected riders per game server - numbers only, public)
 "use strict";
@@ -34,6 +38,20 @@ if (!SECRET) { console.error("VOICE_TOKEN_SECRET is not set"); process.exit(2); 
 delete process.env.VOICE_TOKEN_SECRET;   // (not passed on to anything else)
 const ADMIN_HASH = process.env.VOICE_ADMIN_HASH || ""; delete process.env.VOICE_ADMIN_HASH;
 
+// Abuse limits (all env-tunable): connections in total / per IP, rooms in total, seconds a connection may stay without a room token
+const MAX_CONNS = parseInt(process.env.VOICE_MAX_CONNS || "3000", 10), MAX_PER_IP = parseInt(process.env.VOICE_MAX_PER_IP || "40", 10);
+const MAX_ROOMS = parseInt(process.env.VOICE_MAX_ROOMS || "600", 10), JOIN_TIMEOUT_MS = 15000, MAX_BUFFERED = 2 * 1024 * 1024;
+// Central off switch for everybody: the file voice-disabled.txt next to this file (or VOICE_DISABLED_FILE) exists -> joins are refused with
+// {"type":"error","error":"disabled","message":<first line>} and everybody connected is told and disconnected (checked every 5 s)
+const DISABLED_FILE = process.env.VOICE_DISABLED_FILE || require("path").join(__dirname, "voice-disabled.txt");
+let disabledMsg = null, disabledAt = 0;
+function disabled() {
+  if (Date.now() - disabledAt < 5000) return disabledMsg;
+  disabledAt = Date.now();
+  try { disabledMsg = (require("fs").readFileSync(DISABLED_FILE, "utf8").split(/\r?\n/)[0].trim() || "Voice chat is switched off for now.").slice(0, 200); }
+  catch (e) { disabledMsg = null; }
+  return disabledMsg;
+}
 const MAX_ROOM = 64, MAX_MSG = 16384, MAX_RATE = 60;   // peers per room, bytes per message, messages per second
 const ADMIN_PORT = parseInt(arg("--admin-port", process.env.VOICE_ADMIN_PORT || "8792"), 10);
 // ICE servers for the clients (in "welcome"): STUN always; TURN when VOICE_TURN_URLS (comma separated, e.g.
@@ -48,7 +66,7 @@ const TURN_SECRET = process.env.VOICE_TURN_SECRET || ""; delete process.env.VOIC
 // IP address. The key id and token are read once and removed from the environment; they are never logged.
 const CF_KEY_ID = process.env.VOICE_CF_TURN_KEY_ID || "", CF_TOKEN = process.env.VOICE_CF_TURN_TOKEN || "";
 delete process.env.VOICE_CF_TURN_KEY_ID; delete process.env.VOICE_CF_TURN_TOKEN;
-const CF_TTL = 12 * 3600, CF_API = process.env.VOICE_CF_TURN_API || "https://rtc.live.cloudflare.com/v1/turn/keys";   // (the API base: tests point it elsewhere)
+const CF_TTL = 4 * 3600, CF_API = process.env.VOICE_CF_TURN_API || "https://rtc.live.cloudflare.com/v1/turn/keys";   // (the API base: tests point it elsewhere)
 let cfFails = 0;
 async function cfIce() {
   if (!CF_KEY_ID || !CF_TOKEN) return null;
@@ -69,7 +87,7 @@ async function cfIce() {
 }
 function ownTurn(num) {
   if (!TURN_URLS.length || !TURN_SECRET) return null;
-  const username = `${Math.floor(Date.now() / 1000) + 12 * 3600}:${num}`;
+  const username = `${Math.floor(Date.now() / 1000) + 4 * 3600}:${num}`;
   return { urls: TURN_URLS, username, credential: crypto.createHmac("sha1", TURN_SECRET).update(username).digest("base64") };
 }
 async function iceFor(num) {
@@ -131,7 +149,7 @@ function frame(text) {
   else { h = Buffer.alloc(10); h[1] = 127; h.writeBigUInt64BE(BigInt(d.length), 2); }
   h[0] = 0x81; return Buffer.concat([h, d]);
 }
-function ctrl(op, payload) { const p = payload || Buffer.alloc(0); return Buffer.concat([Buffer.from([0x80 | op, p.length]), p]); }
+function ctrl(op, payload) { const p = (payload || Buffer.alloc(0)).subarray(0, 125); return Buffer.concat([Buffer.from([0x80 | op, p.length]), p]); }
 
 const rooms = new Map();   // room -> Map(num -> conn)
 let nextId = 1;
@@ -149,6 +167,9 @@ function onMessage(c, text) {
     const v = verify(m.token);
     if (v.error) { event(c.room, c.num, "refused", v.error); return c.err(v.error); }
     if (m.type === "refresh") { if (c.room === v.room && c.num === v.num) c.exp = v.exp; else c.err("token"); return; }
+    const off = disabled();
+    if (off) { event(v.room, v.num, "refused", "disabled"); c.err("disabled", off); return c.close(); }
+    if (!rooms.has(v.room) && rooms.size >= MAX_ROOMS) { event(v.room, v.num, "refused", "too many rooms"); return c.err("full"); }
     leave(c);
     // the relay credentials first (Cloudflare's API, at most 4 s): the rider enters the room only with them - a peer that calls him
     // before his "welcome" would meet a connection without a relay
@@ -162,7 +183,7 @@ function onMessage(c, text) {
 }
 function enter(c, v, ice) {
   {
-    let r = rooms.get(v.room); if (!r) { r = new Map(); rooms.set(v.room, r); }
+    let r = rooms.get(v.room); if (!r) { if (rooms.size >= MAX_ROOMS) return c.err("full"); r = new Map(); rooms.set(v.room, r); }
     const old = r.get(v.num);
     // the race number is held: only the same rider (same Steam ID in the token) may take it over - a rejoin after a crash. Anyone
     // else is refused instead of kicking the rider out and listening in (a token's number is not proof of whose it is)
@@ -279,10 +300,14 @@ server.on("upgrade", (req, sock) => {
   const accept = crypto.createHash("sha1").update(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
   sock.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n");
   sock.setNoDelay(true);
-  const c = { id: nextId++, room: null, num: -1, exp: 0, alive: true, buf: Buffer.alloc(0), count: 0, second: 0,
-    raw: (f) => { if (!sock.destroyed) sock.write(f); },
+  // the client's address: Cloudflare's header only when the connection comes from the local proxy / tunnel (loopback), else the socket's
+  const ra = String(sock.remoteAddress || ""), ip = (ra === "127.0.0.1" || ra === "::1" || ra === "::ffff:127.0.0.1") ? String(req.headers["cf-connecting-ip"] || ra).slice(0, 64) : ra;
+  if (conns.size >= MAX_CONNS || (perIp.get(ip) || 0) >= MAX_PER_IP) { sock.destroy(); return; }
+  perIp.set(ip, (perIp.get(ip) || 0) + 1);
+  const c = { born: Date.now(), id: nextId++, room: null, num: -1, exp: 0, alive: true, buf: Buffer.alloc(0), count: 0, second: 0,
+    raw: (f) => { if (sock.destroyed) return; if (sock.writableLength > MAX_BUFFERED) { sock.destroy(); return; } sock.write(f); },   // (a reader that does not read is dropped)
     send: (o) => c.raw(frame(JSON.stringify(o))),
-    err: (e) => c.send({ type: "error", error: e }),
+    err: (e, msg) => c.send(msg ? { type: "error", error: e, message: msg } : { type: "error", error: e }),
     close: () => { try { sock.end(ctrl(0x8)); } catch (e) {} setTimeout(() => sock.destroy(), 1000); } };
   sock.on("data", (d) => {
     c.buf = Buffer.concat([c.buf, d]);
@@ -306,11 +331,12 @@ server.on("upgrade", (req, sock) => {
       onMessage(c, data.toString("utf8"));
     }
   });
-  const done = () => { leave(c); conns.delete(c); };
+  let counted = true;
+  const done = () => { leave(c); conns.delete(c); if (counted) { counted = false; const n = (perIp.get(ip) || 1) - 1; if (n > 0) perIp.set(ip, n); else perIp.delete(ip); } };
   sock.on("close", done); sock.on("error", done);
   conns.add(c); c.sock = sock;
 });
-const conns = new Set();
+const conns = new Set(), perIp = new Map();
 // ---------------------------------------------------------------- admin view (localhost only)
 let names = {}, namesAt = 0;   // "ip:port" -> {name, track} from servers.mxb-mods.com (refreshed every 60 s while the view is used)
 function fetchNames() {
@@ -361,6 +387,13 @@ http.createServer((req, res) => {
   if (req.url === "/" || req.url === "/index.html") { res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" }); return res.end(ADMIN_HTML); }
   res.writeHead(404); res.end();
 }).listen(ADMIN_PORT, "127.0.0.1", () => log(`admin view on 127.0.0.1:${ADMIN_PORT}`));
+setInterval(() => {   // every 5 s: the off switch, and connections that never sent a room token
+  const off = disabled();
+  for (const c of conns) {
+    if (off && c.room) { c.err("disabled", off); leave(c); c.close(); continue; }
+    if (!c.room && !c.joining && Date.now() - c.born > JOIN_TIMEOUT_MS) c.sock.destroy();
+  }
+}, 5000);
 setInterval(() => {   // keepalive, and tokens that ran out (a client sends "refresh" every minute)
   const now = Math.floor(Date.now() / 1000);
   for (const c of conns) {
