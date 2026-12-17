@@ -19,9 +19,7 @@ not ticked for a new installation). Updates come through MXB-UI's update window 
   pauses between words, no cut-off first syllable.
 - **Noise guard** – a microphone that stays loud for 20 s without a pause (fan, stuck key, jamming) is held back; such a rider is muted for you for 60 s.
 - **Connection quality** – the settings show round trip and loss; a rider with a poor link shows the connection icon in the voice list.
-- **Private by default** – voice goes from rider to rider, end-to-end encrypted, through a relay (Cloudflare Realtime TURN, mxb-mods.com as the
-  fallback): the other riders do not see your IP address. Direct peer-to-peer connections (a little less delay; the IP addresses can then
-  be visible to each other in the connection data, never in the game) are a setting.
+- **Private by default** – voice goes from rider to rider, end-to-end encrypted, through a relay (Cloudflare Realtime TURN; the voice service's own relay on mxb-mods.com is offered as a second route - both relay operators can see your IP address, neither can hear the voice): the other riders do not see your IP address. Direct peer-to-peer connections (a little less delay; the address of a rider who allows them is then visible to the riders he connects to, in the connection data, never in the game) are a setting.
 - **On screen** – a voice list (who you hear, who speaks) and a status card; drawn by the plugin itself, or by MXB-UI.
 - **Hot-swappable** – updates of the voice core are taken over while the game runs (in the menus).
 - **API** – other plugins can read who is connected, talking, muted, and every rider's range (`TrackTalk_State`).

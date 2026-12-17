@@ -40,7 +40,7 @@ Nothing the game sends is changed or read beyond the address.
 
 Voice goes from rider to rider (WebRTC, Opus, end-to-end encrypted with DTLS-SRTP between the two riders). Since 1.0.28 it goes
 **only through a relay (TURN)** unless you allow direct connections: Cloudflare Realtime TURN (the nearest Cloudflare location), or
-the voice service's own relay on mxb-mods.com when Cloudflare is not available. The relay only forwards the encrypted packets - it
+the voice service's own relay on mxb-mods.com, which is offered as a second route (your PC registers with both relays, so both operators see your IP address - neither can hear the voice). The relay only forwards the encrypted packets - it
 cannot hear the voice. **The other riders then see only the relay's address, never your IP address.** The relay's operator
 (Cloudflare or mxb-mods.com) sees your IP address, as any server you connect to does.
 
