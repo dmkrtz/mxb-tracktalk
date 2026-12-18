@@ -31,7 +31,7 @@
 #include "WebView2.h"
 #include "mxbui_plugin_api.h"
 
-#define PV_VERSION "1.0.29"
+#define PV_VERSION "1.0.30"
 // updates through MXB-UI (mxbui_plugin_api.h "Updates"): MXB-UI offers TrackTalk's update in its update window and replaces
 // its files. Updates come ONLY through MXB-UI - without MXB-UI TrackTalk never downloads or installs anything by itself (the
 // player updates it from GitHub / mxb-mods.com). Its own channel (release "updates" of this repository) and its own key ("key").
@@ -542,12 +542,16 @@ static void LeaveRoom(bool wait) {
     if (wait) WaitForSingleObject(h, 3000);
     CloseHandle(h);
 }
+// the game server's address as found by srvaddr.h, for other plugins (TrackTalk_State "server": FPV Drone takes it
+// instead of watching the game's packets itself)
+static std::mutex g_srvMx; static std::string g_srvAddr; static int g_srvLanPort = 0;
 // the room for the page: our own token from the API (TrackTalk leads the voice chat on its own, with or without MXB-UI)
 static std::string RoomInfo(const Cfg& c) {
     static ULONGLONG since = 0; static std::string sinceKey;   // (when this server / number was first seen: the wait for its address)
     const ULONGLONG now = GetTickCount64();
     Me me; { std::lock_guard<std::mutex> g(g_meMx); me = g_me; }
     const std::string addr = srvaddr::Current(g_inEvent);   // (the API picks the server by it - by name alone it can be "ambiguous")
+    { std::lock_guard<std::mutex> g(g_srvMx); g_srvAddr = addr; g_srvLanPort = srvaddr::Lan() ? srvaddr::LanPort() : 0; }
     const int num = g_ownNum;
     if (me.server.empty() || me.guid.empty() || num <= 0) return "";
     const std::string base = me.server + "|" + me.track + "|" + std::to_string(num) + "|" + me.guid;
@@ -903,7 +907,14 @@ extern "C" __declspec(dllexport) int TrackTalk_State(char* buf, int size) {
     std::string j = std::string("{\"api\":1,\"version\":\"" PV_VERSION "\",\"enabled\":") + (c.enabled ? "true" : "false") +
         ",\"conn\":\"" + kConn[std::clamp(conn, 0, 2)] + "\",\"me\":{\"num\":" + std::to_string(g_ownNum > 0 ? (int)g_ownNum : 0) +
         ",\"talking\":" + (conn == 2 && g_apiTalking ? "true" : "false") + ",\"micOff\":" + (!c.enabled || c.mode == 3 || c.micMuted ? "true" : "false") +
-        ",\"muteAll\":" + (c.muteAll ? "true" : "false") + ",\"range\":" + std::to_string(c.range) + "},\"riders\":[";
+        ",\"muteAll\":" + (c.muteAll ? "true" : "false") + ",\"range\":" + std::to_string(c.range) + "}";
+    {   // the game server's address (only while TrackTalk is on and in an event: srvaddr.h watches only then)
+        std::string a; int lp = 0; { std::lock_guard<std::mutex> g(g_srvMx); a = g_srvAddr; lp = g_srvLanPort; }
+        const bool on = c.enabled && g_inEvent;
+        j += std::string(",\"server\":{\"watching\":") + (on ? "true" : "false") + ",\"addr\":" + (on && !a.empty() ? JsonEsc(a) : std::string("null")) +
+             ",\"lan_port\":" + std::to_string(on ? lp : 0) + "}";
+    }
+    j += ",\"riders\":[";
     static const char* kStatus[] = { "none", "voice", "micOff", "noLink" };
     bool first = true;
     if (conn == 2) for (const ApiRider& r : rs) {
