@@ -50,6 +50,16 @@ Design decisions and why:
 - **The server's address from the game's own packets.** `src/srvaddr.h` points the `sendto` entry of the game's import
   table to a function that only notes where packets go and passes each one on unchanged (found by name or ordinal 20 and only used if the slot really holds ws2_32's `sendto`, left alone otherwise, put back when TrackTalk is switched off and at the end) - servers of the same name and LAN servers get the right room. Only while TrackTalk is switched on (since 1.0.23).
 
+## Updates
+
+TrackTalk updates through its own channel, independent of MXB-UI and of every other plugin: the release [`updates`](https://github.com/dmkrtz/mxb-tracktalk/releases/tag/updates) of this repository.
+
+- Stable: <https://github.com/dmkrtz/mxb-tracktalk/releases/download/updates/tracktalk-update.json>
+- Preview: <https://github.com/dmkrtz/mxb-tracktalk/releases/download/updates/tracktalk-update-preview.json>
+
+Each description is signed (`.sig`) with TrackTalk's own key; the public key and both addresses are compiled into the plugin (`MXBUI_UPDATE_INFO`, `src/tracktalk.cpp`). MXB-UI's update window reads them (channel per plugin: Settings > Interface > Updates) and installs the ZIP after checking signature, SHA-256 and core hash. The current versions are the `version` in the two files (2026-12-18: Stable 1.0.29, Preview 1.0.30).
+Publishing: `tools\Publish-Update.ps1 -Channel preview|stable -Zip <update zip>` (signs, checks the signature against the compiled-in key, uploads; deletes nothing). Installations of 1.0.25 and older still look at MXB-UI's release `updates` (frozen bridge).
+
 ## Services
 
 | Service | Purpose |
