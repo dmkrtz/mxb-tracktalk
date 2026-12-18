@@ -26,6 +26,10 @@
  *       "muteAll": false,             // you muted everybody
  *       "range": 50                   // your range in metres: how far your voice goes - riders further away do not hear you
  *     },
+ *     "server": {                     // the game server (since 1.0.30; missing in older versions)
+ *       "watching": true,             // TrackTalk is on and in an event: it watches the game's packets for the address
+ *       "addr": "1.2.3.4:54210",      // the server's public address (null = not known (yet), e.g. the first ~5 s)
+ *       "lan_port": 0 },              // > 0: a server in the own network on this port (no public address will come)
  *     "riders": [                     // everybody else in the voice room of this server (empty unless conn is "connected")
  *       { "num": 7,                   // race number - match it with the game's rider data (RaceAddEntry / RaceClassification)
  *         "name": "Rider",            // the name TrackTalk knows ("" if none)
