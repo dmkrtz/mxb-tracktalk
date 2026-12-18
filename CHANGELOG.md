@@ -2,6 +2,9 @@
 
 All notable changes, newest first. MXB-UI's update window shows the points of the version it offers.
 
+## 1.0.30 - 2026-12-18
+- **For other plugins**: the state TrackTalk hands to plugins (`TrackTalk_State`) now includes the game server's address (`server`: address, `lan_port`).
+
 ## 1.0.29 - 2026-12-16
 - **Troubleshooting**: when the connection to the voice service closes or the service reports an error, TrackTalk writes the reason into its log (code, reason, clean or not), so a problem report shows what happened. Nothing changes in how it connects.
 
