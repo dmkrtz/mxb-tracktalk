@@ -126,7 +126,6 @@ const events = [];   // admin view: [{t, room, num, ev, info}] - the last 300
 function event(room, num, ev, info) { events.push({ t: Date.now(), room: room || "", num: num, ev: ev, info: info || "" }); if (events.length > 300) events.shift(); }
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 
-function b64u(buf) { return Buffer.from(buf).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); }
 function unb64u(s) { return Buffer.from(String(s).replace(/-/g, "+").replace(/_/g, "/"), "base64"); }
 function verify(token) {
   if (typeof token !== "string" || token.length > 2048) return { error: "token" };

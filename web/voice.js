@@ -545,7 +545,7 @@
   // whether you are heard / hear others - room, connection, microphone, own position, per rider: link, heard, sending to him. The voice
   // activation is summed up every 10 s (how often it opened, how long it was open). No sound, no names - race numbers only.
   function diagWhy(w) { var k = "not connected: " + w; if (k !== diagLast) { diagLast = k; log("state: " + k); } }
-  var diagLast = "", diagAt = 0, vadOpens = 0, vadOpenMs = 0, vadWas = false, vadSince = 0, diagNoPos = 0;
+  var diagLast = "", diagAt = 0, vadOpens = 0, vadOpenMs = 0, vadWas = false, vadSince = 0;
   function diag(t, cfg) {
     var now = Date.now(), byNum = {}; (t.pos || []).forEach(function (q) { byNum[q[0]] = 1; });
     var mine = me >= 0 && byNum[me] ? "pos" : me >= 0 && tracks[me] ? "held" : "nopos";
