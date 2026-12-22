@@ -214,7 +214,7 @@ int TrackTalk_State(char* buf, int size);
   buffer and call again. 8 KB is plenty for a full server.
 - It only copies the current state: cheap enough to call once per frame (the values change about ten times a second).
 - While a core swap is in progress (a fraction of a second, only in the menus) it answers with `"conn":"off"` and no riders.
-- Since 1.0.30 (Preview, not yet Stable) the state also carries the game server's address, found from the game's own packets (`srvaddr.h`): `server` (address) and, for a server in the own network, `lan_port`. Other plugins can use it instead of watching the packets themselves - the FPV Drone's online room does.
+- Since 1.0.30 (Preview, not yet Stable) the state also carries `server` (see the table): the game server's address, found from the game's own packets (`srvaddr.h`). Other plugins can use it instead of watching the packets themselves - the FPV Drone's online room does.
 
 ```cpp
 std::string ReadTrackTalk() {
@@ -238,6 +238,7 @@ std::string ReadTrackTalk() {
   "enabled": true,
   "conn": "connected",
   "me": { "num": 12, "talking": false, "micOff": false, "muteAll": false, "range": 50 },
+  "server": { "watching": true, "addr": "203.0.113.5:54200", "lan_port": 0 },
   "riders": [
     { "num": 7,  "name": "Rider A", "status": "voice",  "talking": true,  "range": 50 },
     { "num": 23, "name": "Rider B", "status": "micOff", "talking": false, "range": 30 },
@@ -257,6 +258,7 @@ std::string ReadTrackTalk() {
 | `me.micOff` | Your microphone is off ("Listen only", muted with Ctrl+M, or voice chat disabled). |
 | `me.muteAll` | You muted everybody. |
 | `me.range` | Your range in metres: how far your voice goes – riders further away do not hear you. |
+| `server` | 1.0.30 and newer. `watching`: TrackTalk is on and in an event, so it looks at the game's packets; `addr`: the game server's address (`"ip:port"`, `null` until found); `lan_port`: the port of a server in the own network (0 = none). |
 | `riders` | Everybody **else** in the voice room (empty unless `conn` is `"connected"`). Riders without TrackTalk are not listed. |
 | `riders[].num` | Race number – match it with the game's rider data (`RaceAddEntry`, `RaceClassification`, `RaceTrackPosition`). |
 | `riders[].name` | The name TrackTalk knows (`""` if none). |
