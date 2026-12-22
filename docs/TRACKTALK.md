@@ -191,6 +191,7 @@ int TrackTalk_State(char* buf, int size);
   buffer and call again. 8 KB is plenty for a full server.
 - It only copies the current state: cheap enough to call once per frame (the values change about ten times a second).
 - While a core swap is in progress (a fraction of a second, only in the menus) it answers with `"conn":"off"` and no riders.
+- Since 1.0.30 (Preview, not yet Stable) the state also carries the game server's address, found from the game's own packets (`srvaddr.h`): `server` (address) and, for a server in the own network, `lan_port`. Other plugins can use it instead of watching the packets themselves - the FPV Drone's online room does.
 
 ```cpp
 std::string ReadTrackTalk() {

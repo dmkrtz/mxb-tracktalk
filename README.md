@@ -22,7 +22,7 @@ not ticked for a new installation). Updates come through MXB-UI's update window 
 - **Private by default** – voice goes from rider to rider, end-to-end encrypted, through a relay (Cloudflare Realtime TURN; the voice service's own relay on mxb-mods.com is offered as a second route - both relay operators can see your IP address, neither can hear the voice): the other riders do not see your IP address. Direct peer-to-peer connections (a little less delay; the address of a rider who allows them is then visible to the riders he connects to, in the connection data, never in the game) are a setting.
 - **On screen** – a voice list (who you hear, who speaks) and a status card; drawn by the plugin itself, or by MXB-UI.
 - **Hot-swappable** – updates of the voice core are taken over while the game runs (in the menus).
-- **API** – other plugins can read who is connected, talking, muted, and every rider's range (`TrackTalk_State`).
+- **API** – other plugins can read who is connected, talking, muted, and every rider's range (`TrackTalk_State`), and (1.0.30, Preview) the game server's address (`server`, `lan_port`).
 
 ## How it works
 
