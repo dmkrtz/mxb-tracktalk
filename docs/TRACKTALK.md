@@ -69,6 +69,29 @@ On your PC: `tracktalk/settings.ini` and `tracktalk/rider_volume.txt` in the gam
 `%LOCALAPPDATA%/MXBTrackTalk/tracktalk.log` (above 1 MB it is moved aside; it also names your microphone), the browser profile and a private copy of the voice core in the same folder.
 `server=` and `api=` in settings.ini can point TrackTalk to another service; nothing checks that address, and the token and the identifiers above then go there.
 
+**settings.ini reference** (section `[voice]`, written with every key on the first start, read again while the game runs; MXB-UI's settings page writes the same keys):
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | 0 | TrackTalk is off until switched on (setup window / F8, or without MXB-UI hold the card key for a second) |
+| `setup_done` | 0 | 1 = the first-start setup was shown |
+| `mode` | 0 | 0 push to talk, 1 voice activation, 2 always on, 3 off (listen only) |
+| `ptt_key` / `ptt_pad` | 80 (P) / 0 | push to talk: Windows key code / XInput button bit instead (4096 A, 8192 B, 16384 X, 32768 Y, 256 LB, 512 RB) |
+| `volume` / `mic` | 100 / 100 | output / microphone level, 0-200 % |
+| `range` | 30 | hearing range in metres, 5-50 |
+| `vad` | 50 | voice activation threshold, 0-100 (higher = speak louder) |
+| `mic_device` | empty | microphone by its Windows name (empty = Windows default) |
+| `filter` / `echo` / `agc` | 1 / 1 / 1 | noise filter 0 off, 1 normal, 2 strong (voice band only) / echo cancellation / automatic gain |
+| `mute_key` / `mute_mods` / `mute_pad` / `mic_muted` | 77 (M) / 1 (Ctrl) / 0 / 0 | mute the microphone at once: key, modifiers (1 Ctrl, 2 Shift, 4 Alt), controller button; current state |
+| `mute_all` | 0 | mute all other riders |
+| `talk_unfocused` | 0 | 1 = the microphone may send while another program is in front |
+| `direct` | 0 | 1 = also peer-to-peer connections (IP addresses may be visible to each other); 0 = relay only |
+| `card` / `card_key` | 0 / 73 (I) | the status card: 0 auto, 1 always, 2 off; key that opens / closes it |
+| `list` / `list_corner` / `list_size` | 1 / 0 / 100 | voice list on or off; corner 0 top left, 1 top right, 2 bottom left, 3 bottom right; size 50-200 % |
+| `server` / `api` | `wss://voice.mxb-mods.com/ws` / `servers.mxb-mods.com` | signalling service / room token host (see above) |
+| `install_id` | made by TrackTalk | random id for the leave request; do not copy it to another PC |
+| `test_no_name` | 0 | test only: find the own race number by position, not by name |
+
 **The microphone.** While you are not riding (pits, replay, spectating) TrackTalk **mutes** the microphone track and plays nothing - but the microphone device itself stays open while you
 are in a server room, so Windows' microphone indicator stays on. It is released when you leave the server, switch TrackTalk off or choose "Off (listen only)".
 Push to talk, the card key (I) and the mute key (Ctrl+M) are read only while the game window is in front (since 1.0.24; push to talk can be allowed in the background with "Talk while the game is in the background").
@@ -191,6 +214,7 @@ int TrackTalk_State(char* buf, int size);
   buffer and call again. 8 KB is plenty for a full server.
 - It only copies the current state: cheap enough to call once per frame (the values change about ten times a second).
 - While a core swap is in progress (a fraction of a second, only in the menus) it answers with `"conn":"off"` and no riders.
+- Since 1.0.30 (Preview, not yet Stable) the state also carries `server` (see the table): the game server's address, found from the game's own packets (`srvaddr.h`). Other plugins can use it instead of watching the packets themselves - the FPV Drone's online room does.
 
 ```cpp
 std::string ReadTrackTalk() {
@@ -214,6 +238,7 @@ std::string ReadTrackTalk() {
   "enabled": true,
   "conn": "connected",
   "me": { "num": 12, "talking": false, "micOff": false, "muteAll": false, "range": 50 },
+  "server": { "watching": true, "addr": "203.0.113.5:54200", "lan_port": 0 },
   "riders": [
     { "num": 7,  "name": "Rider A", "status": "voice",  "talking": true,  "range": 50 },
     { "num": 23, "name": "Rider B", "status": "micOff", "talking": false, "range": 30 },
@@ -233,6 +258,7 @@ std::string ReadTrackTalk() {
 | `me.micOff` | Your microphone is off ("Listen only", muted with Ctrl+M, or voice chat disabled). |
 | `me.muteAll` | You muted everybody. |
 | `me.range` | Your range in metres: how far your voice goes – riders further away do not hear you. |
+| `server` | 1.0.30 and newer. `watching`: TrackTalk is on and in an event, so it looks at the game's packets; `addr`: the game server's address (`"ip:port"`, `null` until found); `lan_port`: the port of a server in the own network (0 = none). |
 | `riders` | Everybody **else** in the voice room (empty unless `conn` is `"connected"`). Riders without TrackTalk are not listed. |
 | `riders[].num` | Race number – match it with the game's rider data (`RaceAddEntry`, `RaceClassification`, `RaceTrackPosition`). |
 | `riders[].name` | The name TrackTalk knows (`""` if none). |
