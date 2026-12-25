@@ -57,7 +57,7 @@ TrackTalk updates through its own channel, independent of MXB-UI and of every ot
 - Stable: <https://github.com/dmkrtz/mxb-tracktalk/releases/download/updates/tracktalk-update.json>
 - Preview: <https://github.com/dmkrtz/mxb-tracktalk/releases/download/updates/tracktalk-update-preview.json>
 
-Each description is signed (`.sig`) with TrackTalk's own key; the public key and both addresses are compiled into the plugin (`MXBUI_UPDATE_INFO`, `src/tracktalk.cpp`). MXB-UI's update window reads them (channel per plugin: Settings > Interface > Updates) and installs the ZIP after checking signature, SHA-256 and core hash. The current versions are the `version` in the two files (2026-12-18: Stable 1.0.29, Preview 1.0.30).
+Each description is signed (`.sig`) with TrackTalk's own key; the public key and both addresses are compiled into the plugin (`MXBUI_UPDATE_INFO`, `src/tracktalk.cpp`). MXB-UI's update window reads them (channel per plugin: Settings > Interface > Updates) and installs the ZIP after checking signature, SHA-256 and core hash. The current versions are the `version` in the two files (2026-12-25: Stable 1.0.29, Preview 1.0.31).
 Update page: [UPDATES.md](UPDATES.md). Publishing: `tools\Publish-Update.ps1 -Channel preview|stable -Zip <update zip>` (signs, checks the signature against the compiled-in key, uploads; deletes nothing). Installations of 1.0.25 and older still look at MXB-UI's release `updates` (frozen bridge).
 
 ## Services

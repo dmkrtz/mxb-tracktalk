@@ -2,6 +2,9 @@
 
 All notable changes, newest first. MXB-UI's update window shows the points of the version it offers.
 
+## 1.0.31 - 2026-12-25
+- **Translations**: texts that were still missing in German, French, Spanish, Italian, Portuguese, Russian and Finnish are translated; nothing else changes (same protocol as 1.0.30).
+
 ## 1.0.30 - 2026-12-18
 - **For other plugins**: the state TrackTalk hands to plugins (`TrackTalk_State`) now includes the game server's address (`server`: address, `lan_port`).
 
