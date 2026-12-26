@@ -13,8 +13,8 @@ All notable changes, newest first. MXB-UI's update window shows the points of th
 - **Troubleshooting**: when the connection to the voice service closes or the service reports an error, TrackTalk writes the reason into its log (code, reason, clean or not), so a problem report shows what happened. Nothing changes in how it connects.
 
 ## 1.0.28 - 2026-12-16
-- **Private by default**: voice goes only through a relay (Cloudflare Realtime TURN, the voice service's own relay as the fallback) - the other riders no longer see your IP address. The relay cannot hear the voice; it stays encrypted from rider to rider.
-- **Direct connections (peer to peer)** (General > Connection): an encrypted connection straight to the riders you talk to - a little less delay; as with any direct connection, your IP addresses can then be visible to each other in the connection data (never in the game). Riders with either setting hear each other. Changing it connects again at once.
+- **Private by default**: voice goes only through a relay (Cloudflare Realtime TURN, the voice service's own relay as a second route) - the other riders no longer see your IP address. The relay cannot hear the voice; it stays encrypted from rider to rider.
+- **Direct connections (peer to peer)** (General > Connection): an encrypted connection straight to the riders you talk to - a little less delay; as with any direct connection, your IP address can then be visible to the riders you connect to in the connection data (never in the game); a rider who stays on the relay stays hidden. Riders with either setting hear each other. Changing it connects again at once.
 - The General page shows how many of your connections go through the relay, and the connection quality (round trip, loss).
 - **A poor connection is seen**: a rider whose link loses a lot or lags shows the connection icon in the voice list.
 - **Noise guard**: a microphone that stays loud without any pause for 20 s (a fan, a stuck key, music, someone jamming) is held back

@@ -69,7 +69,7 @@ On your PC: `tracktalk/settings.ini` and `tracktalk/rider_volume.txt` in the gam
 `%LOCALAPPDATA%/MXBTrackTalk/tracktalk.log` (above 1 MB it is moved aside; it also names your microphone), the browser profile and a private copy of the voice core in the same folder.
 `server=` and `api=` in settings.ini can point TrackTalk to another service; nothing checks that address, and the token and the identifiers above then go there.
 
-**settings.ini reference** (section `[voice]`, written with every key on the first start, read again while the game runs; MXB-UI's settings page writes the same keys):
+**settings.ini reference** (section `[voice]`, written on the first start with all keys except `server`, `api`, `test_no_name` (add them by hand) and `install_id` (created at the first join), read again while the game runs; MXB-UI's settings page writes the same keys):
 
 | Key | Default | Meaning |
 |---|---|---|

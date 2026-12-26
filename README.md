@@ -58,7 +58,7 @@ TrackTalk updates through its own channel, independent of MXB-UI and of every ot
 - Preview: <https://github.com/dmkrtz/mxb-tracktalk/releases/download/updates/tracktalk-update-preview.json>
 
 Each description is signed (`.sig`) with TrackTalk's own key; the public key and both addresses are compiled into the plugin (`MXBUI_UPDATE_INFO`, `src/tracktalk.cpp`). MXB-UI's update window reads them (channel per plugin: Settings > Interface > Updates) and installs the ZIP after checking signature, SHA-256 and core hash. The current versions are the `version` in the two files (Preview gets a version first; Stable follows once it has been tested).
-Update page: [UPDATES.md](UPDATES.md). Publishing: `tools\Publish-Update.ps1 -Channel preview|stable -Zip <update zip>` (signs, checks the signature against the compiled-in key, uploads; deletes nothing). Installations of 1.0.25 and older still look at MXB-UI's release `updates` (frozen bridge).
+Update page: [UPDATES.md](UPDATES.md). Publishing: `tools\Publish-Update.ps1 -Channel preview|stable -Zip <update zip>` (signs, checks the signature against the compiled-in key, uploads; deletes nothing, files of the same name are replaced). Installations of 1.0.25 and older still look at MXB-UI's release `updates` (frozen bridge).
 
 ## Services
 
@@ -100,7 +100,7 @@ changes). Log: `%LOCALAPPDATA%\MXBTrackTalk\tracktalk.log`.
 
 - `node server/test-signal.js` – signalling: rooms, relay, wrong / expired tokens, refresh, leave.
 - `node server/test-abuse.js` – the signalling service's abuse protection: connection and room limits, join timeout, the central off switch.
-- `node server/test-cf-turn.js` – Cloudflare TURN credentials (a stand-in for its API), our own TURN as the fallback, relay usage totals.
+- `node server/test-cf-turn.js` – Cloudflare TURN credentials (a stand-in for its API), our own TURN as a second route, relay usage totals.
 - `node server/test-guard.js` – the noise guard's decision (speech with pauses never trips it, 20 s of steady noise does).
 - `node server/test-webrtc-live.mjs` – against the real service with two short-lived test tokens (VOICE_TEST_TOKENS): relay ↔ relay, direct ↔ relay.
 - `node server/test-webrtc.mjs` – two headless browser pages with a fake microphone: connection, a rider at 20 m heard,

@@ -61,7 +61,7 @@ const STUN = (process.env.VOICE_STUN || "stun:stun.cloudflare.com:3478").split("
 const TURN_URLS = (process.env.VOICE_TURN_URLS || "").split(",").map((s) => s.trim()).filter(Boolean);
 const TURN_SECRET = process.env.VOICE_TURN_SECRET || ""; delete process.env.VOICE_TURN_SECRET;
 // Cloudflare Realtime TURN (anycast - the nearest edge) when VOICE_CF_TURN_KEY_ID and VOICE_CF_TURN_TOKEN are set: credentials per rider
-// from Cloudflare's API (STUN + TURN, also turns:443); our own TURN above stays in the list as a fallback, and is the only relay when the
+// from Cloudflare's API (STUN + TURN, also turns:443); our own TURN above stays in the list as a second route, and is the only relay when the
 // API call fails. The clients use only relays unless the rider allows direct connections (TrackTalk 1.0.28+), so nobody sees a rider's
 // IP address. The key id and token are read once and removed from the environment; they are never logged.
 const CF_KEY_ID = process.env.VOICE_CF_TURN_KEY_ID || "", CF_TOKEN = process.env.VOICE_CF_TURN_TOKEN || "";
