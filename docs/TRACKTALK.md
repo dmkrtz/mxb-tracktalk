@@ -5,7 +5,7 @@ the louder, and from the direction they are in. It is a game plugin of its own (
 without MXB-UI, and with MXB-UI its settings appear under **Settings > Plugins** and in the floating plugin window.
 TrackTalk has its own download (a ZIP and `MXB-TrackTalk-Setup.exe`); MXB-UI's setup offers it as an option.
 
-**Versions:** this page describes TrackTalk **1.0.29**, the Stable version (the one MXB-UI 1.2.0's setup installs; 1.0.28 behaves the same, 1.0.29 only adds log lines). TrackTalk 1.0.27 and older have no
+**Versions:** this page describes TrackTalk **1.0.31** (1.0.28 and newer behave the same for the voice itself: 1.0.29 only adds log lines, 1.0.30 adds `server` to `TrackTalk_State`, 1.0.31 completes the translations). TrackTalk 1.0.27 and older have no
 relay-only mode, no noise guard and no connection quality - they connect the riders directly (peer to peer; a relay is only a fallback when a direct link fails and the voice service offers one), so the riders you talk to can see your IP address. Everything marked
 "since 1.0.28" below does not exist there. Updates come through MXB-UI's update window; the channel (Stable or Preview) can be chosen for TrackTalk alone under MXB-UI's Settings > Interface > Updates > **Plugin Updates**.
 
@@ -214,7 +214,7 @@ int TrackTalk_State(char* buf, int size);
   buffer and call again. 8 KB is plenty for a full server.
 - It only copies the current state: cheap enough to call once per frame (the values change about ten times a second).
 - While a core swap is in progress (a fraction of a second, only in the menus) it answers with `"conn":"off"` and no riders.
-- Since 1.0.30 (Preview, not yet Stable) the state also carries `server` (see the table): the game server's address, found from the game's own packets (`srvaddr.h`). Other plugins can use it instead of watching the packets themselves - the FPV Drone's online room does.
+- Since 1.0.30 the state also carries `server` (see the table): the game server's address, found from the game's own packets (`srvaddr.h`). Other plugins can use it instead of watching the packets themselves - the FPV Drone's online room does.
 
 ```cpp
 std::string ReadTrackTalk() {

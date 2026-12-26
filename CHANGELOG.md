@@ -3,10 +3,11 @@
 All notable changes, newest first. MXB-UI's update window shows the points of the version it offers.
 
 ## 1.0.31 - 2026-12-25
-- **Translations**: texts that were still missing in German, French, Spanish, Italian, Portuguese, Russian and Finnish are translated; nothing else changes (same protocol as 1.0.30).
+- **Translations**: texts that were still missing in German, French, Spanish, Italian, Portuguese, Russian and Finnish are translated - the on-screen card and list texts (You, Muted, Mic off, riders in range, the hold-key hint) and the messages of the voice service (for example "voice service: disabled", "number in use", "full"); nothing else changes (same protocol as 1.0.30).
 
 ## 1.0.30 - 2026-12-18
 - **For other plugins**: the state TrackTalk hands to plugins (`TrackTalk_State`) now includes the game server's address (`server`: address, `lan_port`).
+- **Voice service** (server side, needs no update): limits on connections and rooms, a connection without a room token is dropped after 15 s, relay credentials are valid 4 hours instead of 12, and the operator can switch voice off centrally (you see "voice service: disabled").
 
 ## 1.0.29 - 2026-12-16
 - **Troubleshooting**: when the connection to the voice service closes or the service reports an error, TrackTalk writes the reason into its log (code, reason, clean or not), so a problem report shows what happened. Nothing changes in how it connects.
